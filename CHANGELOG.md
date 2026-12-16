@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **GMP-anchored forecast** (headline model, used whenever a GMP is entered): a straight-line correction of GMP plus total subscription, with 80% ranges measured separately for each GMP size. The pooled ridge model is now only a labelled fallback when no GMP is entered. Prompted by 201 real IPOs (2024-2026): the pooled model had been worse than raw GMP once a hotter regime was included.
+- **GMP-anchored forecast** (headline model, used whenever a GMP is entered): a straight-line correction of GMP plus total subscription, with 80% ranges measured separately for each GMP size. The pooled ridge model is now only a labelled fallback when no GMP is entered. Prompted by 201 real IPOs (2024-2026): on the same IPOs the ranking of the close methods flipped once a hotter regime was included (all gaps under a point), and the regime-robust design was preferred. Docs corrected to compare methods on identical IPOs.
 - Inputs are capped to the range seen in training, and the app notes when it capped something; the Quick check card shows your GMP beside the forecast.
 - Issue-size column headers such as "Issue Size (Rs Cr)" are now recognised by the importer.
 

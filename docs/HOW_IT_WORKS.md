@@ -24,8 +24,8 @@ the most valuable ML skill in the project. Section 6 shows *what we found*. Sect
 | 5 | A **ledger** (My IPOs) and a **track record** | Collect your own labelled outcomes over time |
 | 6 | A **backtest harness**: score past IPOs and compare with what happened | *Evaluation*: do the guesses hold up? |
 | 7 | A **pooled regression forecast** (ridge) that outputs a percentage with a range | Data-driven model, fitted and validated honestly |
-| 8 | A first run on **124 IPOs**: the scorer was weak; the forecast looked slightly better than raw GMP | An encouraging but fragile result |
-| 9 | **More data (2024) arrived**: the pooled forecast turned out *worse* than raw GMP | **The most important lesson**: small-sample conclusions can reverse; evaluate under realistic protocols |
+| 8 | A first run on **124 IPOs**: the scorer was weak; the pooled forecast was slightly the best of three | An encouraging but fragile result |
+| 9 | **More data (2024) arrived**: on the same IPOs the ranking flipped (pooled last, GMP-anchored first), all within a point | **The most important lesson**: close methods' ranking flips with the sample; compare like with like; prefer the robust design |
 | 10 | The headline model became a **GMP-anchored** correction with size-dependent ranges; the pooled model became a labelled fallback | Choosing a design because the evidence supports it, not because it is fancier |
 
 The arc is the usual one in applied ML: *hypothesis, build, measure properly, find it weaker than hoped, find a better-supported design, measure again.*
@@ -192,22 +192,35 @@ The first forecast pooled several inputs: log total subscription, GMP, the score
 Too small barely regularises; too large *underfits* (collapses toward the average). The curve is flat across a wide range, so the choice matters less than people fear.
 
 ### 4.3 When it looked good
-With 124 IPOs the pooled model had a typical miss of about 7.9 against 8.2 for the raw GMP, and landed within ±3 points about 38% of the time. Encouraging. It was also exactly the kind of result a small sample can produce by luck.
+On the 124 IPOs from 2025-26, compared **on the 104 that have a GMP** (typical miss in points) [REAL]: **pooled ridge 7.7**, raw GMP 8.2, GMP-anchored 8.5. Encouraging for the pooled model, and exactly the kind of result a small sample can produce by luck: the gaps are well under a point.
 
-### 4.4 When more data arrived: it lost to its own input
-Adding 77 IPOs from 2024 (a much hotter year) changed the picture [REAL]:
+### 4.4 When more data arrived: the ranking flipped
+Adding 77 IPOs from 2024 (a much hotter year) and comparing on the **same 181 IPOs that have a GMP** [REAL]:
 
 | | typical miss | within ±3 | ±5 | ±10 |
 |---|---|---|---|---|
-| Raw GMP (n = 181) | **10.8** | 25% | 39% | 61% |
-| Pooled ridge model (time-blocked, n = 201) | 12.3 | 17% | 29% | 59% |
+| **GMP-anchored model** | **10.0** | 26% | 42% | 66% |
+| Raw GMP | 10.8 | 25% | 39% | 61% |
+| Pooled ridge model | 11.6 | 19% | 32% | 64% |
 | Predict the median gain | 18.8 | 14% | 24% | 49% |
 
-A model built from GMP *plus other things* did worse than GMP alone. Why:
-1. **The intercept carries the average gain level, and that level is regime-dependent.** Mean gains were +28.6% in 2024 and +8.9% in 2025. A model that "remembers" the average of the years it trained on is wrong when the next period differs.
+The pooled model went from first to last, and the GMP-anchored model from last to first. Each gap is under about a point, so **none of these is reliably better than another**; the flip itself is the evidence that the differences are noise-level. What tips the design choice is robustness, for these reasons:
+1. **The intercept carries the average gain level, and that level is regime-dependent.** Mean gains were +28.6% in 2024 and +8.9% in 2025. The pooled model trained on all years learns an average near +21%, while the newest IPOs averaged +8.5%.
 2. **What was stable was GMP's overstatement:** about **+5.1, +5.0 and +2.8 points** in 2024, 2025 and 2026, even though average gains swung enormously. A *bias correction* transfers across regimes; a *level* does not.
-3. **Extra inputs added noise** (the scorer's score, the Nifty trend), and some rows needed their missing inputs filled with averages.
-4. **Heavy tails** (one IPO gained +181%) magnify all of this when errors are squared.
+3. **Extra inputs added noise** (the scorer's score, the Nifty trend), and some rows needed missing inputs filled with averages.
+4. **Heavy tails** (one IPO gained +181%) magnify everything when errors are squared.
+
+**A trap I fell into, worth learning from: comparing unlike sets.** An earlier version of these docs compared the pooled model's 12.3 (over all 201 IPOs) with raw GMP's 10.8 (over the 181 with a GMP). The 20 IPOs without a GMP are ones the pooled model must guess (miss 18.5 there), which inflated its number. **Always compare methods on exactly the same rows.** Like-for-like, the gap is 11.6 vs 10.8.
+
+**Did the 2024 data make the models better or worse?** Judge on the *same test IPOs*, not on overall averages. Test: the 53 IPOs listed from 1 Oct 2025 with a GMP (average gain +8.5%). [REAL]
+
+| Trained on | GMP-anchored | Pooled ridge |
+|---|---|---|
+| 2025 Jan-Sep only (51 IPOs) | 8.76 | 8.78 |
+| 2024 + 2025 Jan-Sep (128 IPOs) | **8.27** | **8.22** |
+| Raw GMP (no training) | 8.09 | 8.09 |
+
+Adding 2024 helped both models a little, but neither beat raw GMP on these IPOs. Note the GMP slope fitted on 2025 Jan-Aug alone (38 IPOs) was 0.53, but about 1.04 with 2024 included: **with too little data a fit is unstable**, so more data steadied it. The overall typical-miss figures rose from about 8 to about 10 mainly because the 2024 IPOs are *harder to predict* (their gains have a standard deviation of 38.5 against 16.2 in 2025), not because the models got worse. Per year, in the headline model's out-of-fold run, the model beat raw GMP in 2024 (13.1 vs 14.4) and 2025 (7.6 vs 8.2) and trailed slightly in 2026 (8.3 vs 7.9, only 14 IPOs).
 
 **The evaluation protocol mattered too.** The same candidate designs on 181 IPOs with a GMP, under three protocols [REAL] (typical miss in points, lower is better):
 
@@ -219,8 +232,22 @@ A model built from GMP *plus other things* did worse than GMP alone. Why:
 | `a + b·GMP + c·ln(total subscription)` | 10.20 | 10.15 | 8.08 |
 | Predict the median | 18.49 | 18.79 | 15.27 |
 
-Leave-one-out and blocked folds let a model train on the *future*; **forward-chaining** trains only on the past and predicts the next block, which is how the model is actually used. The honest reading: **all the GMP-based designs are within about half a point of each other and of raw GMP**, which is inside the noise. The pooled model's apparent edge at 124 rows was not real.
-(A fair warning: five designs were compared on the same rows, so picking whichever looks best would itself overfit. That is why the choice below rests on *robustness reasons*, not on winning a close race.)
+Leave-one-out and blocked folds let a model train on the *future*; **forward-chaining** trains only on the past and predicts the next block, which is how the model is used. The honest reading: **all the GMP-based designs are within about half a point of each other and of raw GMP**, inside the noise.
+(A fair warning: five designs, three protocols and several splits were compared on the same rows, so picking whichever looks best would itself overfit. That is why the choice rests on *robustness reasons*, not on winning a close race.)
+
+### 4.4b A hypothesis worth testing: "more people applying"
+A natural explanation for the hotter 2024 is that participation grew. The data can speak to part of this [REAL]:
+
+| | 2024 | 2025 | 2026 (Sep-Dec only) |
+|---|---|---|---|
+| Median total subscription | 28.9× | 19.7× | 5.5× |
+| Median GMP | 25.0% | 10.9% | 5.9% |
+| Median listing gain | +15.6% | +5.7% | +4.7% |
+| Share of IPOs gaining over 20% | 44% | 20% | 18% |
+
+Demand, as measured by subscription multiples, *fell* over these years, so a simple "more applicants, hotter listings" story is not what these numbers show. Two cautions: subscription multiples are not applicant counts (a larger issue can have more applicants *and* a lower multiple), and the data has no applicant counts at all, so that part is untestable here.
+There is a more interesting pattern. At the **same** subscription level, gains differed by year: IPOs subscribed 20× or more had a median gain of **+35.2% in 2024 against +13.8% in 2025 and 2026**, while the relationships themselves were steady (rank correlation of GMP with the gain 0.84, 0.80, 0.74). So the *level* of listing gains changed between years in a way subscription alone does not explain (market sentiment, liquidity, issue sizes, rules and the mix of IPOs are all candidates this data cannot separate).
+**Correlation is not cause**: ruling an explanation in or out needs data on that explanation.
 
 ### 4.5 The headline model: GMP-anchored
 Because GMP carries the signal and its overstatement is stable, the headline model is deliberately simple (`fit_gmp_model`):
@@ -244,7 +271,7 @@ Inputs are capped to what the data covers (GMP to 0-116, `ln(1+total)` to 0.83-4
 This unequal spread is **heteroskedasticity**. A single fixed-width range would be too wide for small GMPs and badly too narrow for big ones. The model uses a separate range per bucket, taken from its *out-of-fold* errors (so it is not flattered by the fit).
 
 ### 4.6 The fallback, and why missing GMP is a big deal
-When no GMP is entered, the app uses the pooled ridge model (out-of-fold typical miss 12.3; on the newest 81 IPOs 10.7, within ±3 only 25%) and says plainly that this is a rough guide. Its missing inputs become "average", which is mean imputation: simple, and it hides how much it does not know. That is why the card warns.
+When no GMP is entered, the app uses the pooled ridge model (out-of-fold typical miss 12.3 over all 201 IPOs, which includes 20 with no GMP where it must guess; on the newest 81 IPOs 10.7, within ±3 only 25%) and says plainly that this is a rough guide. Its missing inputs become "average", which is mean imputation: simple, and it hides how much it does not know. That is why the card warns.
 
 ### 4.7 Two worked cases (real IPOs; the model has seen both)
 | IPO | Inputs | Forecast (80% range) | Raw GMP | Actual |
@@ -336,11 +363,11 @@ If the list of IPOs you test on leaves some out for reasons related to how they 
 | GMP-anchored forecast, out of fold (n = 181) | typical miss 10.0; within ±3: 26%, ±5: 42%, ±10: 66% |
 | "Predict the median" | typical miss 18.8; within ±3: 14% |
 | Held out (train oldest, test newest 61 with GMP) | forecast 7.6 (±3 38%, ±5 54%, ±10 79%); raw GMP 7.9 (33%, 51%, 72%); median 14.0 |
-| Pooled fallback (no GMP) | out of fold 12.3 (±3 17%); held out 10.7 (±3 25%) |
+| Pooled fallback (no GMP) | out of fold 12.3 over all 201 (11.6 on the 181 with a GMP; ±3 17%); held out 10.7 (±3 25%) |
 
 ### Seven lessons
 1. **Priors versus evidence.** The hand-built weights looked reasonable, yet the score is only weakly related to listing gains while GMP and demand carry the signal. *Plausible expert-built models should be tested, not trusted.* This is a success of the process, not a failure.
-2. **Small-sample conclusions can reverse.** A pooled model that looked slightly better than GMP at 124 IPOs was clearly worse at 201. Hold results loosely until they survive more data.
+2. **Close methods trade places.** The pooled model was best on 124 IPOs and last on 201 (same-IPO comparisons, gaps under a point). Hold small differences loosely, and **compare methods on exactly the same rows**: an apparent gap of 1.5 shrank to 0.8 once I did.
 3. **Regimes shift; stable quantities transfer.** The average gain level swung from +28.6% to +8.9% across years, but GMP's overstatement stayed near +5 points. Model the stable relationship, not the level.
 4. **Evaluate the way you will use the model** (forward-chaining or time-blocked), not in ways that let it peek at the future.
 5. **Uncertainty is part of the answer.** Ranges that widen with the GMP (±8 at small GMPs, −32 to +22 at 30%+) are more honest than one number. The headline accuracy is a quarter to a third of forecasts within ±3 points.
@@ -386,15 +413,14 @@ If the list of IPOs you test on leaves some out for reasons related to how they 
 
 **Two-minute version.** "I built a tool that gathers public data on an Indian IPO and gives a second opinion. The first version was a transparent rule-based score whose weights were my judgement, with a confidence level that pulls
 the answer toward neutral when data is thin. Then I did the part that matters: I backtested it on 201 real IPOs across three years, with a held-out period, simple baselines, bootstrap intervals and leakage tests. It showed my hand-made
-score was only weakly related to listing gains; the grey-market premium and subscription predicted them far better. I'd also built a pooled regression forecast that looked slightly better than GMP on the first 124 IPOs, but once a much hotter year was added it was worse, because it carried the average gain level from one market regime to
-the next. What stayed stable was how much GMP overstates gains, so the final model corrects GMP directly, with ranges that widen for big GMPs, and reports honestly that it lands within ±3 points only about a quarter to a third of the time."
+score was only weakly related to listing gains; the grey-market premium and subscription predicted them far better. I'd also built a pooled regression forecast that was marginally the best of three on the first 124 IPOs; once a much hotter year was added the ranking flipped, with every gap inside the noise. Because the pooled model carries an average gain level that differs between market regimes, while GMP's overstatement stayed stable, I chose the model that corrects GMP directly, with ranges that widen for big GMPs, and reports honestly that it lands within ±3 points only about a quarter to a third of the time."
 
 **Likely questions, with answers**
 1. *Why not a neural net or boosting?* About 200 rows and correlated inputs: a simple, regularised linear model is the sensible choice. More flexible models need far more data.
 2. *Why rank correlation for the scorer?* Its 0-100 scale is not in percent, and Spearman cares about ordering and resists outliers.
 3. *How do you know you did not leak the answer?* The answer columns are disjoint from the inputs (asserted), and tests prove changing them cannot change a score or a forecast.
 4. *What is the baseline?* Predict the median, use GMP directly, rank by total subscription. Beating those is the bar.
-5. *Why did your forecast change?* More data showed the pooled model lost to raw GMP: it carried a regime-dependent average level. GMP's overstatement was stable, so the model now corrects GMP.
+5. *Why did your forecast change?* More data flipped the ranking of close methods (all within a point), and the pooled model's regime-dependent average level was the weaker design. GMP's overstatement was stable, so the model now corrects GMP. I also found and fixed an unlike-for-unlike comparison in my own numbers.
 6. *Why a time split / forward-chaining?* Because in use you predict the future from the past; shuffling can let a model peek at the future and flatter it (by about 0.7 points for the pooled model).
 7. *Why ranges that depend on GMP?* Errors are heteroskedastic: typical miss was 6 points for GMPs under 5% and 21 for GMPs of 30%+.
 8. *What would make you distrust the result?* An unverified GMP source, omissions in the supplied lists, one or two regimes, heavy tails, and differences between close methods that were never tested.
@@ -434,7 +460,8 @@ sc = bt.score_frame(df)
 5. **Does the GMP-anchored forecast really beat raw GMP?** Change `fit_gmp_model` to also return its out-of-fold predictions, then write a paired bootstrap of the *difference in absolute error* against raw GMP. Is the interval clear of zero? (Compare with section 5.8.)
 6. **Regimes.** Fit `fit_gmp_model` on 2024 only and test on 2025-2026, then the reverse. Which parts of the model transfer (the slope? the ranges?) and which do not?
 7. **A leakage experiment.** In a scratch copy, add a column equal to the listing gain plus a little noise as an input and fit. The accuracy will look miraculous. Explain why that is invalid and which line of the project prevents it.
-8. **Count your tries.** Add any new feature and test it. Write down how many things you have tried in total and discuss how that limits what you may claim.
+8. **Like for like.** Compute the pooled model's out-of-fold accuracy on all rows, then only on the rows that have a GMP, and compare each with raw GMP on the same rows. How much of the apparent gap was due to different row sets?
+9. **Count your tries.** Add any new feature and test it. Write down how many things you have tried in total and discuss how that limits what you may claim.
 
 ## 12. Where to read more
 Names to search for: *An Introduction to Statistical Learning* (James, Witten, Hastie, Tibshirani) for ridge, cross-validation and the bias-variance trade-off; *The Elements of Statistical Learning* (Hastie, Tibshirani, Friedman)

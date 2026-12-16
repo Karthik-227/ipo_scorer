@@ -69,9 +69,16 @@ Given a CSV with at least **40** IPOs that have a GMP, the tab (or `--fit-model`
 - **Pooled ridge model: fallback, used only when no GMP is entered.** A regularised regression on subscription, the score, the Nifty trend and (when present) issue size. It is much less reliable,
   and the app says so.
 
-**Why this design.** An earlier version used the pooled model for everything. With 124 IPOs it looked slightly better than the raw GMP; once a much hotter year (2024) was added it was *worse* (typical
-miss 12.3 vs 10.8), because it carried the **average gain level** from one market regime to the next. What stayed stable across years was how much GMP *overstates* the gain (about 5 points), so the
-headline model corrects GMP instead. The reasoning, and how it was tested, is in [HOW_IT_WORKS.md](HOW_IT_WORKS.md).
+**Why this design.** An earlier version used the pooled model for everything. Compared on the *same* IPOs with a GMP, the ranking of the three approaches flipped when a hotter year was added:
+
+| typical miss, same IPOs | 2025-26 only (104 with GMP) | 2024-26 (181 with GMP) |
+|---|---|---|
+| Raw GMP | 8.2 | 10.8 |
+| GMP-anchored model | 8.5 | **10.0** |
+| Pooled ridge model | **7.7** | 11.6 |
+
+Every gap is under a point, so they are **not reliably different**. What tipped the choice is robustness: the pooled model carries an **average gain level** that differs a lot between regimes (it learned about +21% from data that included 2024, while the
+newest IPOs averaged +8.5%), whereas what stayed stable across years was how much GMP *overstates* the gain (about 5 points). The reasoning and the tests are in [HOW_IT_WORKS.md](HOW_IT_WORKS.md).
 
 - **Accuracy is always measured out of fold** (contiguous, time-ordered folds, plus a held-out newest period), against two baselines on the same rows: the raw GMP and "predict the median gain".
 - **A model fitted on the template or on synthetic rows is meaningless.** Delete `data/gain_model.json` to remove a model.
@@ -138,14 +145,16 @@ they were verified by issue price, the spreadsheet's listing open equalling the 
 | **GMP-anchored forecast, out of fold (n=181)** | typical miss 10.0 (median 6.0); within ±3: 26%, ±5: 42%, ±10: 66% |
 | "Predict the median gain" | typical miss 18.8; within ±3: 14% |
 | **Held out: fit on the oldest, test on the newest 61 with a GMP** | forecast: miss 7.6, within ±3 38%, ±5 54%, ±10 79%. Raw GMP: 7.9, 33%, 51%, 72%. Median: 14.0 |
-| Pooled fallback (no GMP needed) | out of fold: miss 12.3, within ±3 17%; held out: miss 10.7, within ±3 25% |
+| Pooled fallback (no GMP needed) | out of fold over all 201 IPOs: miss 12.3, within ±3 17% (this includes 20 IPOs with no GMP, where it must guess; on the 181 that have one it is 11.6, ±3 19%); held out: miss 10.7, within ±3 25% |
 | How misses grow with GMP (typical &#124;GMP − actual&#124;) | 6.2 (GMP under 5%, n=53), 7.5 (5-15%, n=41), 8.6 (15-30%, n=39), **20.6 (30%+, n=48)** |
 
 **What it suggests (tentatively).**
 - **GMP is the signal.** Rank correlation with the gain is +0.83, and the scorer's other factors add little.
 - **The forecast improves on raw GMP only slightly** (about 0.3 to 0.8 points of typical miss). That difference is small relative to the noise and was not shown to be reliable. What the model adds is a correction for GMP's stable
   overstatement, **ranges that widen for large GMPs**, and an honest track record.
-- **More data overturned an earlier conclusion.** At 124 IPOs the pooled model looked marginally better than raw GMP; with 2024 added it was clearly worse. Conclusions drawn from small samples can reverse.
+- **Rankings of close methods flip with the sample.** On 2025-26 alone the pooled model was best; with 2024 added the GMP-anchored one was. Gaps of under a point are noise, so "which model" is undecided and the regime-robust design was preferred.
+- **Did the 2024 data help or hurt?** On the *same* newest IPOs (listed from 1 Oct 2025 with a GMP, n=53), adding 2024 to the training data improved both models a little (GMP-anchored typical miss 8.76 to 8.27; pooled 8.78 to 8.22) against 8.09 for raw GMP. The headline miss figures rose because the 2024 IPOs are simply harder to predict (their gains have a standard deviation of 38.5 points against 16.2 in 2025), not because the models got worse.
+- **Demand did not rise over these years in this data.** The median total subscription was 28.9x in 2024, 19.7x in 2025 and 5.5x in the 2026 sample (Sep-Dec only), and median gains fell from +15.6% to +5.7% to +4.7%. At the *same* subscription level, though, gains differed by year: IPOs subscribed 20x or more had a median gain of +35.2% in 2024 against +13.8% in 2025 and in 2026. The GMP-to-gain relationship was steady (rank correlation 0.84, 0.80, 0.74). The data has no applicant counts, so a rise in the number of applicants cannot be tested; multiples can fall while applicants rise if issues get larger.
 - **A fixed ±3-point accuracy is not reachable for most IPOs**: even the best forecast hits it about a quarter to a third of the time, and large-GMP IPOs miss by far more.
 
 **What limits the trust you can put in it.**
