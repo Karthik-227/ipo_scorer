@@ -7,7 +7,7 @@ Step-by-step guide. Commands are shown for PowerShell (Windows); on macOS/Linux 
 
 ## 1. Install and run
 
-**Requirements:** Python 3.10 or newer (developed on 3.14) and an internet connection.
+**Requirements:** Python 3.11 or newer (developed on 3.14) and an internet connection.
 
 ```powershell
 git clone https://github.com/Karthik-227/ipo_scorer.git

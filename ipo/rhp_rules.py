@@ -155,9 +155,10 @@ def parse_peer_pe(pages: list[str]) -> dict:
         for spi, (hi, lo, avg), quote in sorted(summaries, key=lambda x: abs(x[0] - tpi)):
             if abs(max(vals) - hi) < 0.02 and abs(min(vals) - lo) < 0.02 and abs(statistics.mean(vals) - avg) < 0.05:
                 out["fields"]["peer_median_pe"] = round(statistics.median(vals) + 1e-9, 2)
+                listed = ", ".join(f"{' '.join(n.split()[:2])} {v:g}" for n, v in rows)  # built first: no quote reuse inside an f-string (needs 3.12+)
                 out["evidence"]["peer_median_pe"] = {
                     "page": spi + 1, "quote": quote,
-                    "note": f"median of {len(vals)} peers on p.{tpi + 1} ({', '.join(f"{' '.join(n.split()[:2])} {v:g}" for n, v in rows)}); the document states no median. "
+                    "note": f"median of {len(vals)} peers on p.{tpi + 1} ({listed}); the document states no median. "
                             f"Cross-checked: these peers reproduce its stated highest, lowest and average."}
                 out["selfchecked"].add("peer_median_pe")
                 out["peers"] = rows

@@ -6,7 +6,7 @@ words, and ends with a one-line verdict such as *"APPLY: for listing gains and f
 Everything runs **locally** on your machine.
 
 [![CI](https://github.com/Karthik-227/ipo_scorer/actions/workflows/ci.yml/badge.svg)](https://github.com/Karthik-227/ipo_scorer/actions/workflows/ci.yml)
-![Python](https://img.shields.io/badge/python-3.10%2B-blue)
+![Python](https://img.shields.io/badge/python-3.11%2B-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
 > ### ⚠️ Not investment advice
@@ -65,7 +65,7 @@ APPLY: good to hold long term; listing gain not confirmed yet
 
 ## Quick start
 
-Python 3.10+ is required.
+Python 3.11+ is required (Streamlit 1.68 needs it).
 
 ```bash
 git clone https://github.com/Karthik-227/ipo_scorer.git
