@@ -104,6 +104,7 @@ No API key is needed for any of the above. Set `ANTHROPIC_API_KEY` only if you w
 
 | Document | What's in it |
 |---|---|
+| [docs/HOW_IT_WORKS.md](docs/HOW_IT_WORKS.md) | **A machine-learning learning guide to the whole project**: scoring, ridge regression, leakage, cross-validation, bootstrap, baselines, with worked examples and exercises |
 | [docs/USAGE.md](docs/USAGE.md) | Install, run, how to read the result, My IPOs, troubleshooting |
 | [docs/METHODOLOGY.md](docs/METHODOLOGY.md) | Exact weights, thresholds, red-flag rules, confidence shrinkage, how verdicts are combined |
 | [docs/BACKTEST.md](docs/BACKTEST.md) | CSV format, how the backtest avoids hindsight, how to read it, its limits |

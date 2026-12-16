@@ -7,6 +7,7 @@
   a held-out newest-IPOs test, and optional weight suggestions that are only called justified if they hold up out of sample. Nothing is fetched.
 - **Forecast of the listing gain in %** (fitted on your CSV, `--fit-model` or the Backtest tab): a point estimate with an 80% range in Quick check, and measured
   accuracy (typical miss; share within ±3 / ±5 / ±10 points) against "predict the average" and "GMP as the forecast". The My IPOs predicted % is pre-filled from it.
+- `docs/HOW_IT_WORKS.md`: a detailed machine-learning guide to how the project scores, forecasts and is evaluated, with worked examples and exercises.
 - Total subscription is now passed from the subscription page into the forecast (new `total_x` input); the forecast card warns when no GMP is entered and states how much GMP overstated gains on the fitted data.
 - Backtest and CLI accept several CSV files at once.
 - The 1-10 rating fields now say "10 = best", with a reminder under the inputs.
