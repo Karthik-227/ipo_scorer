@@ -29,6 +29,7 @@ def main() -> int:
     ap.add_argument("--map", action="append", default=[], metavar="FIELD=COLUMN", help="override a column mapping, e.g. qib_x=\"QIB Subs\"")
     ap.add_argument("--train-frac", type=float, default=0.6, help="share of the OLDEST IPOs used for learning; the rest is the untouched test (default 0.6)")
     ap.add_argument("--tune", action="store_true", help="also suggest weight changes (learned on the older IPOs only)")
+    ap.add_argument("--fit-model", action="store_true", help="fit the %% listing-gain forecast on the WHOLE file and save it to data/gain_model.json (the app then shows it in Quick check)")
     ap.add_argument("--out", help="also write the report to this .md file")
     a = ap.parse_args()
 
@@ -50,6 +51,13 @@ def main() -> int:
     res = backtest.evaluate(backtest.score_frame(df), train_frac=a.train_frac, tune=a.tune)
     md = backtest.to_markdown(res, rep)
     print("\n" + md)
+    if a.fit_model:
+        try:
+            m = backtest.fit_gain_model(backtest.score_frame(df))
+            print(f"\nForecast model saved to {backtest.save_model(m)}: fitted on {m['n_train']} IPOs; typical miss {m['oof']['mae']:.1f} points, "
+                  f"within +/-3 points {m['oof']['within3']:.0f}% of the time (measured on rows the fit had not seen).")
+        except ValueError as e:
+            print(f"\nForecast model NOT saved: {e}", file=sys.stderr)
     if a.out:
         Path(a.out).write_text(md, encoding="utf-8")
         print(f"(report written to {a.out})")

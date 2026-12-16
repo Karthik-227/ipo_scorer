@@ -132,6 +132,7 @@ least three real opinions; attention is a log-scaled count of recent headlines. 
 
 - **Track record**: compares the rank-correlation of the listing score with real listing gains against GMP's, hit rate of
   APPLY calls, and average gain of APPLY vs AVOID calls. Fewer than 8 results is flagged as anecdotal.
+- **Forecast %** ([BACKTEST.md](BACKTEST.md#forecasting-the-listing-gain-in--and-the-3-point-question)): a ridge regression of listing gain on subscription, GMP, score, market and size, fitted on your CSV; accuracy measured on unseen IPOs.
 - **Backtest** ([BACKTEST.md](BACKTEST.md)): the same scorer run on a CSV of past IPOs, scored as of "bidding closed, before listing", compared with
   baselines and validated on held-out newest IPOs. No real-data result is published yet.
 - **My IPOs**: your own ledger (mainboard only). Listing gain % = (listing price ÷ issue price − 1) × 100; net profit =

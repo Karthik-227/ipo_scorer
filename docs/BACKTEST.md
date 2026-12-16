@@ -42,7 +42,7 @@ python scripts/backtest.py my_ipos.csv --tune --out report.md
 python scripts/backtest.py my_ipos.csv --map qib_x="QIB Subs" --map listing_price="Day-1 Open"
 ```
 
-Options: `--include-sme` (default is mainboard only), `--train-frac 0.6`, `--tune`, `--out FILE.md`.
+Options: `--include-sme` (default is mainboard only), `--train-frac 0.6`, `--tune`, `--fit-model` (fit and save the % forecast), `--out FILE.md`.
 
 ## What it does
 
@@ -59,6 +59,35 @@ Options: `--include-sme` (default is mainboard only), `--train-frac 0.6`, `--tun
    only, pulled halfway back toward the defaults to limit overfitting, then checked on the held-out IPOs. The suggestion is reported as
    *justified* only if it beats the defaults on the held-out IPOs with an interval that excludes zero. **It is never applied
    automatically.**
+
+## Forecasting the listing gain in % (and the ±3-point question)
+
+A score is not a percentage. Once you have a CSV with at least **40** IPOs, the tab (or `--fit-model`) can fit a **forecast of the listing
+gain in %**, shown in Quick check as a point estimate, an 80% range, and the model's own track record.
+
+- **How it works.** A plain ridge regression on a few robust inputs: log subscription (QIB, NII, retail), GMP, the listing-view score, the
+  Nifty's 30-day trend and issue size. An input that is missing for an IPO counts as "average" and is reported as such. The range comes
+  from the model's errors on IPOs it had **not** seen (out-of-fold), so the stated accuracy is not flattered by the fit.
+- **It is only as good as your file.** It needs final subscription and ideally GMP as they stood before listing. A model fitted on
+  the template or on synthetic rows is meaningless: delete `data/gain_model.json` to remove a model.
+- **Before bidding closes** the forecast has little to go on, and the app says so.
+
+**Can it be within ±3 points?** The report measures this directly (the share of IPOs forecast within ±3, ±5 and ±10 points, against
+"predict the average" and "GMP as the forecast"). Whether ±3 is reachable depends on how much of the gain is knowable beforehand. Listing gains
+scatter widely and GMP is itself often several points off. The illustration below uses **synthetic** data, where gains were built as
+`7 × ln(QIB) + unexplained noise`, so it shows the mechanism, not a real result:
+
+| unexplained scatter (sd, pts) | gains' own spread (sd) | model's typical miss | within ±3 | within ±5 | within ±10 | "predict the average": within ±3 |
+|---:|---:|---:|---:|---:|---:|---:|
+| 2 | 8.2 | 1.6 | 85% | 98% | 100% | 27% |
+| 4 | 8.8 | 3.1 | 54% | 80% | 98% | 28% |
+| 8 | 10.9 | 6.2 | 31% | 49% | 80% | 25% |
+| 12 | 13.7 | 9.3 | 20% | 34% | 60% | 24% |
+| 20 | 20.5 | 15.5 | 13% | 20% | 39% | 13% |
+
+Reading it: a model can only be as tight as what the inputs can explain. If real listing gains in your data scatter like the lower rows, ±3 for
+most IPOs is not realistic, and a tight claim would be false precision. The honest goal is a **well-calibrated range** and a typical miss
+that beats the alternatives, not a promise of ±3. The only way to find out is to run it on real data.
 
 ## Reading the result
 

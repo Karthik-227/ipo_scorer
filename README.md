@@ -41,7 +41,8 @@ rules, say how confident it is, and, importantly, **measure it against GMP over 
   allotment, and net profit, with charts and CSV export.
 - **🧪 Backtest**: upload a CSV of past IPOs that you supply and test the scorer against what really happened: rank correlation with a
   confidence interval, comparison with simple baselines (QIB alone, GMP), the newest IPOs held out, and optional weight suggestions that
-  are only called justified if they hold up on those held-out IPOs. Nothing is fetched; see [docs/BACKTEST.md](docs/BACKTEST.md).
+  are only called justified if they hold up on those held-out IPOs. It can also fit a **forecast of the listing gain in %** (with an 80% range) and
+  reports how often it lands within ±3, ±5 and ±10 points versus GMP. Nothing is fetched; see [docs/BACKTEST.md](docs/BACKTEST.md).
 - **📈 Track record**: does the scorer beat GMP? Only decisions locked *before* listing count, so it can't be fitted to hindsight.
 - Optional **💬 chatbot** (needs an Anthropic API key).
 
@@ -120,7 +121,7 @@ What has been verified, and what hasn't (December 2026):
 | Chittorgarh issue/subscription/anchor parsing, Radar, name search | Checked against live pages (mainboard and SME), including the bugs this found |
 | Offer-document rule reader | Built and tested on **one** real RHP. Other companies' layouts may not be recognised; those fields then stay blank rather than wrong |
 | AI document reader and chatbot | Tested only with a scripted fake client. **Never run against the live API** |
-| Backtest harness | Unit-tested on synthetic data (including a test that the scorer cannot see the answer). **No real-data backtest has been run yet**: you supply the data |
+| Backtest harness and % forecast | Unit-tested on synthetic data (including tests that the scorer and the forecast cannot see the answer). **No real-data backtest has been run yet**: you supply the data. A ±3-point forecast is **not** promised; the tool measures how close it really gets |
 | Predictive value of the verdicts | **Unproven.** Weights are judgement. Use *Backtest* and *Track record* to find out |
 | CI workflow | Written but runs for the first time when pushed |
 

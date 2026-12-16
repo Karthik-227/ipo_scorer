@@ -363,6 +363,7 @@ def evaluate(df_scored: pd.DataFrame, train_frac: float = 0.6, tune: bool = Fals
         ci = t["test_diff_ci"]
         t["justified"] = bool(ci and ci[0] > 0 and (t["test_corr_suggested"] or 0) > (t["test_corr_default"] or 0))
         res["tuning"] = t
+    res["forecast"] = forecast_report(df, train_frac)
     res["verdict_text"] = interpret(res)
     return res
 
@@ -400,6 +401,17 @@ def interpret(res: dict) -> list[str]:
     if tu:
         out.append("Suggested weights " + ("held up on the held-out IPOs and are reasonable to try."
                    if tu["justified"] else "did NOT clearly beat the defaults on the held-out IPOs: do not adopt them."))
+    fc = res.get("forecast")
+    if fc:
+        m, b = fc["model"], fc["mean_only"]
+        out.append(f"Forecast of the listing gain in %, fitted on the older {fc['train_n']} IPOs and tested on the newest {fc['test_n']}: typical miss "
+                   f"{m['mae']:.1f} points; within ±3 points {m['within3']:.0f}% of the time, within ±5 {m['within5']:.0f}%, within ±10 {m['within10']:.0f}%. "
+                   f"(Just predicting the average gain: typical miss {b['mae']:.1f}, within ±3 {b['within3']:.0f}%.)")
+        g = fc.get("gmp")
+        if g and g["n"]:
+            out.append(f"Using the grey-market premium itself as the forecast (n={g['n']}): typical miss {g['mae']:.1f} points; within ±3 {g['within3']:.0f}%.")
+        out.append("Whether a ±3-point target is reachable depends on how widely listing gains scatter around what is knowable beforehand "
+                   f"(here the gains vary with a standard deviation of {fc['spread_sd']:.1f} points). Compare the 'within ±3' figures above with that spread.")
     out.append("Caveats: listing-day gain is not the same as profit (allotment is uncertain and fees apply); GMP and buzz are usually missing from "
                "historical files, so the scorer runs on less than it has live; and a backtest only tells you about the past.")
     return out
@@ -425,6 +437,12 @@ def to_markdown(res: dict, rep: LoadReport | None = None) -> str:
           "\n## Versus simple baselines (rank correlation with listing gain)\n", tbl(res["baselines"])]
     t = res["test"]
     L += [f"\n## Held-out test: newest {t['n']} IPOs\n", f"Rank correlation {t['rank_corr']:+.2f}\n" if t.get("rank_corr") is not None else "", tbl(t.get("buckets"))]
+    fc = res.get("forecast")
+    if fc:
+        rows = [("Forecast model", fc["model"]), ("Predict the average gain", fc["mean_only"])] + ([("GMP as the forecast", fc["gmp"])] if fc.get("gmp") else [])
+        L += [f"\n## Forecast of the listing gain in % (trained on the oldest {fc['train_n']}, tested on the newest {fc['test_n']})\n",
+              "| method | n | typical miss (pts) | within ±3 | within ±5 | within ±10 |\n|---|---|---|---|---|---|\n"
+              + "".join(f"| {n} | {a['n']} | {a['mae']:.1f} | {a['within3']:.0f}% | {a['within5']:.0f}% | {a['within10']:.0f}% |\n" for n, a in rows)]
     if "tuning" in res:
         tu = res["tuning"]
         L += ["\n## Weight tuning (suggestion only, never applied)\n",
@@ -432,3 +450,134 @@ def to_markdown(res: dict, rep: LoadReport | None = None) -> str:
               f"Held-out rank correlation: defaults {tu['test_corr_default']:+.2f} → suggested {tu['test_corr_suggested']:+.2f}. Justified: **{'yes' if tu['justified'] else 'no'}**.\n",
               "| category | default | suggested |\n|---|---|---|\n" + "".join(f"| {c} | {tu['defaults'][c]} | {tu['suggested'][c]} |\n" for c in tu["defaults"])]
     return "".join(L)
+
+
+# ============================================================================================ forecast: a % number with a range
+# A score is not a percentage. This turns the pre-listing facts into an expected listing gain, fitted on YOUR historical file,
+# and reports honestly how often it lands close. It is a plain ridge regression on a few robust inputs: nothing fancy, nothing hidden.
+import json  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+from .config import DATA_DIR  # noqa: E402
+
+MODEL_PATH = DATA_DIR / "gain_model.json"
+FORECAST_FEATURES = ["log_qib", "log_nii", "log_retail", "gmp_pct", "score_raw", "nifty_30d_return", "log_size"]
+MIN_ROWS_TO_FIT = 40
+BANDS = (3, 5, 10)  # "within ±N percentage points"
+
+
+def _col(df: pd.DataFrame, name: str) -> pd.Series:
+    return df[name].astype(float) if name in df else pd.Series(np.nan, index=df.index, dtype=float)
+
+
+def forecast_features(df: pd.DataFrame) -> pd.DataFrame:
+    """Inputs for the forecast. Only pre-listing columns: never the listing price, close or gain (test-enforced)."""
+    f = pd.DataFrame(index=df.index)
+    f["log_qib"] = np.log1p(_col(df, "qib_x").clip(lower=0))
+    f["log_nii"] = np.log1p(_col(df, "nii_x").clip(lower=0))
+    f["log_retail"] = np.log1p(_col(df, "retail_x").clip(lower=0))
+    f["gmp_pct"] = _col(df, "gmp_pct")
+    f["score_raw"] = _col(df, "score_raw")
+    f["nifty_30d_return"] = _col(df, "nifty_30d_return")
+    f["log_size"] = np.log1p(_col(df, "issue_size_cr").clip(lower=0))
+    return f
+
+
+def accuracy(pred: pd.Series, actual: pd.Series) -> dict:
+    m = pred.notna() & actual.notna()
+    if not m.any():
+        return {"n": 0, "mae": None, "median_ae": None, **{f"within{b}": None for b in BANDS}}
+    e = (pred[m] - actual[m]).abs()
+    return {"n": int(m.sum()), "mae": float(e.mean()), "median_ae": float(e.median()), **{f"within{b}": float((e <= b).mean() * 100) for b in BANDS}}
+
+
+def _fit_core(X: pd.DataFrame, y: pd.Series, ridge: float) -> dict:
+    mu, sd = X.mean(), X.std(ddof=0).replace(0, 1.0)
+    Z = ((X - mu) / sd).fillna(0.0).to_numpy()
+    yb = float(y.mean())
+    beta = np.linalg.solve(Z.T @ Z + ridge * np.eye(Z.shape[1]), Z.T @ (y.to_numpy() - yb)) if Z.shape[1] else np.zeros(0)
+    return {"mu": {c: float(mu[c]) for c in X.columns}, "sd": {c: float(sd[c]) for c in X.columns}, "beta": [float(b) for b in beta], "intercept": yb,
+            "cols": list(X.columns)}
+
+
+def _predict_core(m: dict, X: pd.DataFrame) -> pd.Series:
+    if not m["cols"]:
+        return pd.Series(m["intercept"], index=X.index)
+    Z = pd.DataFrame({c: (X[c] - m["mu"][c]) / m["sd"][c] for c in m["cols"]}).fillna(0.0)  # a missing input counts as "average"
+    return pd.Series(m["intercept"] + Z.to_numpy() @ np.array(m["beta"]), index=X.index)
+
+
+def fit_gain_model(df: pd.DataFrame, ridge: float = 10.0, min_presence: float = 0.7, folds: int = 5) -> dict:
+    """Fit on every IPO in `df` (must come from score_frame, in date order). Accuracy is measured OUT OF FOLD, never on rows the fit saw,
+    and compared with two baselines on the same rows: 'predict the average gain' and 'use the GMP as the forecast'."""
+    d = df[df["listing_gain_pct"].notna()].reset_index(drop=True)
+    if len(d) < MIN_ROWS_TO_FIT:
+        raise ValueError(f"Need at least {MIN_ROWS_TO_FIT} IPOs with a known listing gain to fit a forecast (have {len(d)}).")
+    X, y = forecast_features(d), d["listing_gain_pct"]
+    use = [c for c in FORECAST_FEATURES if X[c].notna().mean() >= min_presence and X[c].nunique() > 1]
+    if not use:
+        raise ValueError("None of the inputs the forecast uses (subscription, GMP, score, market, size) are present often enough in this file.")
+    Xu = X[use]
+    full = _fit_core(Xu, y, ridge)
+    n = len(d)
+    edges = np.linspace(0, n, folds + 1).astype(int)  # contiguous blocks (the file is in date order)
+    oof, oof_mean = pd.Series(np.nan, index=d.index), pd.Series(np.nan, index=d.index)
+    for k in range(folds):
+        te = np.zeros(n, bool)
+        te[edges[k]:edges[k + 1]] = True
+        m = _fit_core(Xu[~te], y[~te], ridge)
+        oof[te] = _predict_core(m, Xu[te]).to_numpy()
+        oof_mean[te] = float(y[~te].mean())
+    resid = (y - oof).dropna()
+    q = {f"p{p}": float(np.percentile(resid, p)) for p in (10, 25, 50, 75, 90)}
+    model = {"version": 1, **full, "features": use, "n_train": int(n), "ridge": ridge, "resid_q": q,
+             "oof": accuracy(oof, y), "baseline_mean": accuracy(oof_mean, y),
+             "baseline_gmp": accuracy(d["gmp_pct"], y) if "gmp_pct" in d and d["gmp_pct"].notna().sum() >= 10 else None,
+             "dates": [str(d["listing_date"].min().date()), str(d["listing_date"].max().date())] if "listing_date" in d and d["listing_date"].notna().any() else None,
+             "spread_sd": float(y.std())}
+    return model
+
+
+def predict_gain(model: dict, fields: dict, score_raw: float | None = None) -> dict:
+    """Expected listing gain for one IPO. `fields` uses the scorer's field names (qib_x, gmp_pct, ...).
+    Returns point, an 80% range (from the model's out-of-fold errors), what was missing, and the model's own track record."""
+    row = pd.DataFrame([{**{k: v for k, v in fields.items() if isinstance(v, (int, float)) and not isinstance(v, bool)}, "score_raw": score_raw}])
+    X = forecast_features(row)[model["features"]]
+    sub = {"log_qib", "log_nii", "log_retail"} & set(model["features"])
+    missing = [c for c in model["features"] if pd.isna(X.iloc[0][c])]
+    point = float(_predict_core({"mu": model["mu"], "sd": model["sd"], "beta": model["beta"], "intercept": model["intercept"], "cols": model["features"]}, X).iloc[0])
+    q = model["resid_q"]
+    return {"point": point, "low": point + q["p10"], "high": point + q["p90"], "missing": missing, "n_train": model["n_train"],
+            "uses_subscription": bool(sub - set(missing)), "accuracy": model["oof"], "baseline_mean": model["baseline_mean"], "baseline_gmp": model.get("baseline_gmp")}
+
+
+def save_model(model: dict, path: Path | None = None) -> Path:
+    p = Path(path or MODEL_PATH)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(model, indent=1), encoding="utf-8")
+    return p
+
+
+def load_model(path: Path | None = None) -> dict | None:
+    p = Path(path or MODEL_PATH)
+    try:
+        m = json.loads(p.read_text(encoding="utf-8")) if p.exists() else None
+    except (OSError, ValueError):
+        return None
+    return m if m and m.get("version") == 1 and m.get("features") else None
+
+
+def forecast_report(df_scored: pd.DataFrame, train_frac: float = 0.6) -> dict | None:
+    """Train on the older IPOs, then measure on the newest ones the fit never saw. Returns None if there is not enough data."""
+    train, test = time_split(df_scored, train_frac)
+    if len(train) < MIN_ROWS_TO_FIT or len(test) < 10:
+        return None
+    m = fit_gain_model(train)
+    Xt = forecast_features(test)[m["features"]]
+    pred = _predict_core({k: m[k] for k in ("mu", "sd", "beta", "intercept")} | {"cols": m["features"]}, Xt)
+    y = test["listing_gain_pct"]
+    out = {"train_n": len(train), "test_n": len(test), "features": m["features"], "model": accuracy(pred, y),
+           "mean_only": accuracy(pd.Series(float(train["listing_gain_pct"].mean()), index=test.index), y),
+           "gmp": accuracy(test["gmp_pct"], y) if "gmp_pct" in test and test["gmp_pct"].notna().sum() >= 5 else None,
+           "spread_sd": float(y.std())}
+    return out

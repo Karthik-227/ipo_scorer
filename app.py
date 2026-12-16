@@ -245,6 +245,19 @@ def verdict_card(col, hz: str):
                 st.warning(f"Held down from {h.adj_score:.0f} by a {h.cap_applied} red flag.")
 
 
+GAIN_MODEL = backtest.load_model()
+
+
+def forecast_now():
+    """Percentage forecast for the IPO on screen, or None when no model has been fitted (or it cannot run)."""
+    if not GAIN_MODEL or not ss.ipo.get("name"):
+        return None
+    try:
+        return backtest.predict_gain(GAIN_MODEL, ss.ipo, result.horizons["listing"].raw_score)
+    except Exception:
+        return None
+
+
 # ============================== Quick check
 with t_quick:
     st.subheader("Quick check")
@@ -298,11 +311,33 @@ with t_quick:
     for col, k in zip(st.columns(5), QUICK_FIELDS):
         with col:
             field_widget(FIELD_BY_KEY[k])
+    st.caption("Ratings are **1 to 10**: 1 = very poor, 5 = average, 10 = excellent. (A 4 means *below average*, which lowers the score; leave blank if unsure.)")
     st.caption("🧠 = your judgement. Peer P/E is in the prospectus' “Basis for Offer Price” (the offer-document option can find it for you). GMP is optional and only a weak signal.")
 
     qh1, qh2 = st.columns(2)
     verdict_card(qh1, "listing")
     verdict_card(qh2, "long_term")
+    if ss.ipo.get("name"):
+        fcast = forecast_now()
+        with st.container(border=True):
+            st.markdown("**Forecast listing gain**")
+            if fcast is None:
+                st.caption("No calibrated forecast yet. A score is not a percentage. To get one, fit a forecast on your own historical IPO data in the 🧪 Backtest tab; "
+                           "the forecast then appears here with its range and its track record.")
+            else:
+                st.markdown(f"<span style='font-size:2rem;font-weight:700'>{fcast['point']:+.0f}%</span> &nbsp; "
+                            f"<span style='opacity:.75'>likely range {fcast['low']:+.0f}% to {fcast['high']:+.0f}% (about 8 times in 10)</span>", unsafe_allow_html=True)
+                a, b0, g0 = fcast["accuracy"], fcast["baseline_mean"], fcast.get("baseline_gmp")
+                st.caption(f"Fitted on {fcast['n_train']} past IPOs. On those, its typical miss was {a['mae']:.1f} points; it landed within ±3 points {a['within3']:.0f}% of the time "
+                           f"(±5: {a['within5']:.0f}%, ±10: {a['within10']:.0f}%). Just guessing the average would miss by {b0['mae']:.1f}"
+                           + (f"; GMP alone by {g0['mae']:.1f}." if g0 else "."))
+                if not fcast["uses_subscription"]:
+                    st.warning("No subscription numbers yet, so this leans on averages. Treat it as a very rough guide and re-run after the issue closes.")
+                elif not ss.ipo.get("subs_final"):
+                    st.warning("Subscription isn't final: it usually rises on the last day, so this forecast will move. Re-run after the issue closes.")
+                if fcast["missing"]:
+                    st.caption("Averages were used for inputs not known yet: " + ", ".join(fcast["missing"]) + ".")
+                st.caption("A forecast, not a promise: the range is the honest part. Listing gains often miss any model by more than the headline number.")
     if ss.ipo.get("name"):
         fl = report.factor_lists(result, cfg)
         st.markdown("#### Factors")
@@ -359,12 +394,13 @@ with t_quick:
             else:
                 Lh, Th = result.horizons["listing"], result.horizons["long_term"]
                 gmp = ss.ipo.get("gmp_pct")
+                fc_now = forecast_now()
                 store.save_ipo(nm, ss.ipo)
                 store.lock_snapshot(nm, ss.ipo, result)
                 store.save_my_ipo({**old, "name": nm, "applied_on": old.get("applied_on") or dt.date.today().isoformat(), "board": qx.get("board") or "Unknown",
                                    "app_headline": fv["headline"], "app_listing_verdict": Lh.verdict, "app_listing_score": Lh.score,
                                    "app_long_verdict": Th.verdict, "app_long_score": Th.score, "app_confidence": f"{Lh.confidence}/{Th.confidence}",
-                                   "gmp_pct": gmp, "predicted_gain_pct": old.get("predicted_gain_pct") if old.get("predicted_gain_pct") is not None else gmp,
+                                   "gmp_pct": gmp, "predicted_gain_pct": old.get("predicted_gain_pct") if old.get("predicted_gain_pct") is not None else (round(fc_now["point"], 1) if fc_now else gmp),
                                    "issue_price": old.get("issue_price") or ss.ipo.get("price_band_high"), "lot_size": old.get("lot_size") or qx.get("lot_size"),
                                    "lots_applied": old.get("lots_applied") or 1})
                 st.success("Recorded. After allotment and listing, add the result in the 💼 My IPOs tab.")
@@ -829,7 +865,7 @@ with t_my:
         st.dataframe(tbl, hide_index=True, width="stretch", column_config={
             "Predicted %": st.column_config.NumberColumn(format="%+.1f%%"), "Actual %": st.column_config.NumberColumn(format="%+.1f%%"),
             "Off by (pp)": st.column_config.NumberColumn(format="%+.1f"), "Net profit ₹": st.column_config.NumberColumn(format="₹%+,.0f")})
-        st.caption("Predicted % = your forecast (pre-filled from the grey-market premium when you recorded the decision). The app itself gives a verdict and score, not a percentage. “Off by” = actual minus predicted, in percentage points.")
+        st.caption("Predicted % = pre-filled when you recorded the decision: the app's forecast if one is fitted (🧪 Backtest), otherwise the grey-market premium. Edit it to your own view if you prefer. The app itself gives a verdict and score, not a percentage. “Off by” = actual minus predicted, in percentage points.")
         g1, g2 = st.columns(2)
         pr = [d for d in ds if d["net_profit"] is not None]
         if pr:
@@ -1005,6 +1041,24 @@ with t_bt:
                         + ("✅ This held up on the newest IPOs." if tu["justified"] else "❌ **Not clearly better on the newest IPOs: do not adopt.**"))
             st.dataframe(pd.DataFrame({"category": list(tu["defaults"]), "default": list(tu["defaults"].values()), "suggested": list(tu["suggested"].values())}), hide_index=True, width="stretch")
             st.caption("To try them, enter the suggested numbers in the sidebar's Weights & thresholds panel (listing view). Re-run later on new data before trusting them.")
+        st.markdown("#### Forecast of the listing gain in %")
+        fcr = res_bt.get("forecast")
+        if fcr:
+            rows_ = [("Forecast model", fcr["model"]), ("Just predict the average gain", fcr["mean_only"])] + ([("GMP as the forecast", fcr["gmp"])] if fcr.get("gmp") else [])
+            st.dataframe(pd.DataFrame([{"method": n_, "IPOs": a_["n"], "typical miss (pts)": round(a_["mae"], 1), "within ±3": f"{a_['within3']:.0f}%",
+                                        "within ±5": f"{a_['within5']:.0f}%", "within ±10": f"{a_['within10']:.0f}%"} for n_, a_ in rows_]), hide_index=True, width="stretch")
+            st.caption(f"Fitted on the oldest {fcr['train_n']} IPOs and measured on the newest {fcr['test_n']}. Listing gains in this file vary with a standard deviation of "
+                       f"{fcr['spread_sd']:.1f} points: how close any forecast can get is limited by that scatter.")
+        else:
+            st.caption(f"Needs at least {backtest.MIN_ROWS_TO_FIT} IPOs to fit a forecast (and some left over to test it).")
+        if res_bt["n"] >= backtest.MIN_ROWS_TO_FIT and st.button("Fit the forecast on this whole file and use it in Quick check"):
+            try:
+                mdl = backtest.fit_gain_model(sc_bt)
+                backtest.save_model(mdl)
+                st.success(f"Saved. Fitted on {mdl['n_train']} IPOs; typical miss {mdl['oof']['mae']:.1f} points, within ±3 points {mdl['oof']['within3']:.0f}% of the time "
+                           f"(measured on rows the fit had not seen). Reload the page to see the forecast in Quick check.")
+            except ValueError as e:
+                st.error(str(e))
         st.download_button("Download this report (.md)", backtest.to_markdown(res_bt, rep_bt).encode("utf-8"), "backtest_report.md", "text/markdown")
 
 # ============================== Track record

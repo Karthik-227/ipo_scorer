@@ -5,6 +5,9 @@
 - **Backtest** (`ipo/backtest.py`, `scripts/backtest.py`, 🧪 tab, `docs/BACKTEST.md`): test the scorer on a CSV of past IPOs you supply. Scores each IPO at
   "bidding closed, before listing" using only pre-listing columns; reports rank correlation with a bootstrap interval, baselines (QIB alone, GMP, base rate),
   a held-out newest-IPOs test, and optional weight suggestions that are only called justified if they hold up out of sample. Nothing is fetched.
+- **Forecast of the listing gain in %** (fitted on your CSV, `--fit-model` or the Backtest tab): a point estimate with an 80% range in Quick check, and measured
+  accuracy (typical miss; share within ±3 / ±5 / ±10 points) against "predict the average" and "GMP as the forecast". The My IPOs predicted % is pre-filled from it.
+- The 1-10 rating fields now say "10 = best", with a reminder under the inputs.
 - Docs: separate PowerShell and bash install commands.
 - Fix: CLI output no longer crashes on Windows consoles that cannot print arrows.
 

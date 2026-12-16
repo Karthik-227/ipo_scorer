@@ -14,11 +14,11 @@ from ipo.config import DEFAULT_CONFIG
 from ipo.scoring import score_ipo
 
 
-def synth(n=150, signal=True, seed=1):
+def synth(n=150, signal=True, seed=1, noise=12.0):
     """Made-up IPOs. With signal=True the listing gain really does rise with QIB subscription (plus noise)."""
     rng = np.random.default_rng(seed)
     qib = np.exp(rng.normal(2.0, 1.2, n))
-    gain = (7 * np.log(qib) - 10 + rng.normal(0, 12, n)) if signal else rng.normal(8, 20, n)
+    gain = (7 * np.log(qib) - 10 + rng.normal(0, noise, n)) if signal else rng.normal(8, 20, n)
     issue = rng.uniform(80, 900, n)
     return pd.DataFrame({
         "Company": [f"Synthetic Co {i}" for i in range(n)],
@@ -183,3 +183,81 @@ def test_csv_roundtrip_through_a_file_like_object():
     buf = io.StringIO(synth(40).to_csv(index=False))
     df, rep = bt.load(pd.read_csv(buf))
     assert rep.rows_kept == len(df) > 0
+
+
+# ================================================================== percentage forecast
+def scored(n=200, seed=5, **kw):
+    return bt.score_frame(bt.load(synth(n, seed=seed, **kw), include_sme=True)[0])
+
+
+def test_forecast_refuses_to_fit_on_too_little_data():
+    with pytest.raises(ValueError, match="at least"):
+        bt.fit_gain_model(scored(30))
+
+
+def test_forecast_beats_predicting_the_average_when_there_is_signal_and_accuracy_is_ordered():
+    m = bt.fit_gain_model(scored(220, noise=6))
+    o, base = m["oof"], m["baseline_mean"]
+    assert o["mae"] < base["mae"] * 0.8
+    assert o["within3"] <= o["within5"] <= o["within10"]  # a wider band can only contain more
+    assert m["n_train"] == 220 and set(m["features"]) <= set(bt.FORECAST_FEATURES)
+
+
+def test_the_plus_minus_3_rate_depends_on_how_noisy_the_gains_are():
+    """This is the honest core of the target: with little scatter ±3 is reachable, with realistic scatter it is not."""
+    quiet = bt.fit_gain_model(scored(220, noise=2))["oof"]["within3"]
+    loud = bt.fit_gain_model(scored(220, noise=20))["oof"]["within3"]
+    assert quiet > loud + 15, (quiet, loud)
+
+
+def test_on_pure_noise_the_forecast_does_not_pretend_to_know():
+    m = bt.fit_gain_model(scored(220, signal=False, seed=9))
+    assert m["oof"]["mae"] >= m["baseline_mean"]["mae"] * 0.9  # ridge shrinkage keeps it from beating the average by fitting noise
+
+
+def test_prediction_has_a_range_reports_what_is_missing_and_never_uses_hindsight():
+    m = bt.fit_gain_model(scored(220, noise=6))
+    full = {"qib_x": 40.0, "nii_x": 25.0, "retail_x": 8.0, "issue_size_cr": 900.0, "nifty_30d_return": 1.0}
+    p = bt.predict_gain(m, full, score_raw=60.0)
+    assert p["low"] < p["point"] < p["high"] and p["uses_subscription"] and p["n_train"] == 220
+    hi = bt.predict_gain(m, {**full, "qib_x": 200.0}, 60.0)["point"]
+    lo = bt.predict_gain(m, {**full, "qib_x": 1.0}, 60.0)["point"]
+    assert hi > lo  # more QIB demand -> a higher expected gain (the planted relationship)
+    thin = bt.predict_gain(m, {}, None)
+    assert thin["missing"] and not thin["uses_subscription"]
+    # the forecast's inputs contain no listing-day information, and changing the outcome cannot change a prediction
+    assert not any("listing" in c or "close" in c for c in bt.FORECAST_FEATURES)
+    assert bt.predict_gain(m, {**full, "listing_gain_pct": 999.0, "listing_price": 1.0}, 60.0)["point"] == pytest.approx(p["point"])
+
+
+def test_model_roundtrips_and_bad_files_are_ignored(tmp_path):
+    m = bt.fit_gain_model(scored(120, noise=6))
+    path = tmp_path / "gain_model.json"
+    bt.save_model(m, path)
+    back = bt.load_model(path)
+    assert back["features"] == m["features"] and back["intercept"] == pytest.approx(m["intercept"])
+    assert bt.predict_gain(back, {"qib_x": 10.0}, 55.0)["point"] == pytest.approx(bt.predict_gain(m, {"qib_x": 10.0}, 55.0)["point"])
+    assert bt.load_model(tmp_path / "missing.json") is None
+    path.write_text("{not json", encoding="utf-8")
+    assert bt.load_model(path) is None
+    path.write_text('{"version": 99, "features": ["x"]}', encoding="utf-8")
+    assert bt.load_model(path) is None
+
+
+def test_held_out_forecast_report_and_plain_words_conclusion():
+    sc = scored(220, noise=8)
+    r = bt.evaluate(sc, boot=100)
+    fc = r["forecast"]
+    assert fc and fc["train_n"] + fc["test_n"] == len(sc) and {"model", "mean_only"} <= set(fc)
+    text = " ".join(r["verdict_text"])
+    assert "within ±3" in text and "standard deviation" in text
+    md = bt.to_markdown(r)
+    assert "Forecast of the listing gain in %" in md and "within ±3" in md
+    assert bt.forecast_report(scored(30)) is None  # too little data: no report rather than a fragile one
+
+
+def test_gmp_baseline_is_reported_when_the_file_has_gmp():
+    df = scored(200, noise=6)
+    df["gmp_pct"] = df["listing_gain_pct"] * 0.4 + np.random.default_rng(0).normal(0, 6, len(df))  # a made-up, imperfect GMP
+    m = bt.fit_gain_model(df)
+    assert m["baseline_gmp"] and m["baseline_gmp"]["n"] >= 150 and "gmp_pct" in m["features"]
