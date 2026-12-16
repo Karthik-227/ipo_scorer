@@ -108,6 +108,8 @@ def to_num(x) -> float:
 
 def to_date(x):
     s = re.sub(r"(?<=\d{4})\s*[A-Za-z]+$", "", str(x).strip())  # 'Wed, Dec 24, 2026 T' / '18-Dec-2026T'
+    if re.match(r"^\d{4}-\d{2}-\d{2}", s):  # ISO dates are unambiguous: never read them day-first
+        return pd.to_datetime(s[:10], format="%Y-%m-%d", errors="coerce")
     return pd.to_datetime(s, errors="coerce", dayfirst=True)
 
 
@@ -461,7 +463,7 @@ from pathlib import Path  # noqa: E402
 from .config import DATA_DIR  # noqa: E402
 
 MODEL_PATH = DATA_DIR / "gain_model.json"
-FORECAST_FEATURES = ["log_qib", "log_nii", "log_retail", "gmp_pct", "score_raw", "nifty_30d_return", "log_size"]
+FORECAST_FEATURES = ["log_total", "log_qib", "log_nii", "log_retail", "gmp_pct", "score_raw", "nifty_30d_return", "log_size"]
 MIN_ROWS_TO_FIT = 40
 BANDS = (3, 5, 10)  # "within ±N percentage points"
 
@@ -473,6 +475,7 @@ def _col(df: pd.DataFrame, name: str) -> pd.Series:
 def forecast_features(df: pd.DataFrame) -> pd.DataFrame:
     """Inputs for the forecast. Only pre-listing columns: never the listing price, close or gain (test-enforced)."""
     f = pd.DataFrame(index=df.index)
+    f["log_total"] = np.log1p(_col(df, "total_x").clip(lower=0))  # overall subscription: often the only demand figure that is freely available
     f["log_qib"] = np.log1p(_col(df, "qib_x").clip(lower=0))
     f["log_nii"] = np.log1p(_col(df, "nii_x").clip(lower=0))
     f["log_retail"] = np.log1p(_col(df, "retail_x").clip(lower=0))
@@ -543,7 +546,7 @@ def predict_gain(model: dict, fields: dict, score_raw: float | None = None) -> d
     Returns point, an 80% range (from the model's out-of-fold errors), what was missing, and the model's own track record."""
     row = pd.DataFrame([{**{k: v for k, v in fields.items() if isinstance(v, (int, float)) and not isinstance(v, bool)}, "score_raw": score_raw}])
     X = forecast_features(row)[model["features"]]
-    sub = {"log_qib", "log_nii", "log_retail"} & set(model["features"])
+    sub = {"log_total", "log_qib", "log_nii", "log_retail"} & set(model["features"])
     missing = [c for c in model["features"] if pd.isna(X.iloc[0][c])]
     point = float(_predict_core({"mu": model["mu"], "sd": model["sd"], "beta": model["beta"], "intercept": model["intercept"], "cols": model["features"]}, X).iloc[0])
     q = model["resid_q"]

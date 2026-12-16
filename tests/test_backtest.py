@@ -261,3 +261,22 @@ def test_gmp_baseline_is_reported_when_the_file_has_gmp():
     df["gmp_pct"] = df["listing_gain_pct"] * 0.4 + np.random.default_rng(0).normal(0, 6, len(df))  # a made-up, imperfect GMP
     m = bt.fit_gain_model(df)
     assert m["baseline_gmp"] and m["baseline_gmp"]["n"] >= 150 and "gmp_pct" in m["features"]
+
+
+def test_iso_dates_are_read_year_first_without_warnings():
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert bt.to_date("2026-12-11") == pd.Timestamp("2026-12-11")
+        assert bt.to_date("2026-10-05T00:00:00") == pd.Timestamp("2026-10-05")
+    assert bt.to_date("05-10-2026") == pd.Timestamp("2026-10-05")  # day-first still applies to other formats
+
+
+def test_forecast_uses_total_subscription_when_that_is_all_there_is():
+    df = scored(160, noise=5)
+    df = df.drop(columns=["qib_x", "nii_x", "retail_x"])
+    df["total_x"] = np.exp((df["listing_gain_pct"] + 10) / 7 + np.random.default_rng(2).normal(0, 0.3, len(df)))  # made-up overall subscription
+    m = bt.fit_gain_model(df)
+    assert "log_total" in m["features"] and not {"log_qib", "log_nii", "log_retail"} & set(m["features"])
+    p = bt.predict_gain(m, {"total_x": 50.0}, None)
+    assert p["uses_subscription"] and bt.predict_gain(m, {"total_x": 50.0}, None)["point"] > bt.predict_gain(m, {"total_x": 1.2}, None)["point"]

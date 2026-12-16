@@ -3,8 +3,8 @@
 The *Backtest* tab (and `scripts/backtest.py`) test the scorer against what actually happened to past IPOs. You supply the data
 as a CSV; **nothing is fetched from the internet**.
 
-> **Status.** The harness is tested, but **no real-data backtest has been published for this project yet**. Every number shown
-> in this document comes from made-up (synthetic) data, to demonstrate the output format. Do not read them as results.
+> **Status.** The harness is tested on synthetic data. The tables in this document come from made-up data to show the output format, **except**
+> the short section "A first real-data run" below, which is tiny (34 IPOs) and inconclusive. No conclusion should be drawn from either.
 
 ## What you need
 
@@ -114,6 +114,25 @@ Suggested weights held up on the held-out IPOs and are reasonable to try.
 | Middle  | 48-63       | 37 | 4.11      | 48.6         |
 | Highest | 64-95       | 37 | 9.33      | 78.4         |
 ```
+
+## A first real-data run (tiny, inconclusive)
+
+34 mainboard IPOs that opened between 25 Sep and 15 Dec 2026 and had listed, read from the openly visible parts of their public pages (the
+free list shows only the newest 50 rows, and category-wise subscription older than about three weeks is behind a paywall, so only total
+subscription was available for 21 of the 34). Target: NSE listing-day open versus issue price. GMP was not available.
+
+| result | value |
+|---|---|
+| Listing gains | mean +11.5%, median +4.7%, standard deviation 19.6 points, range −11.5% to +65.7%; 76% gained |
+| Scorer's listing score vs gain (rank correlation) | +0.18, 95% interval −0.19 to +0.50: **no reliable evidence** |
+| Total subscription alone (n=34) | +0.63 |
+| QIB subscription alone (n=13) | +0.50 |
+| Simple forecast on total subscription, leave-one-out | typical miss 10.4 points; within ±3: 35%, ±5: 50%, ±10: 68% |
+| "Predict the median" | typical miss 12.2; within ±3: 15%, ±5: 44%, ±10: 76% |
+
+What this suggests, tentatively: demand carries most of the signal, the scorer's other factors added nothing detectable here, and a few very large
+listings (three at about +65%) dominate the spread, which is why ±3 points is hard. What it cannot tell you: 34 IPOs from one market regime is far too
+few, and for 21 of them the scorer was missing its main input. Treat it as a first look, not a result.
 
 ## Limits you must keep in mind
 

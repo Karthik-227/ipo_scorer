@@ -121,7 +121,7 @@ What has been verified, and what hasn't (December 2026):
 | Chittorgarh issue/subscription/anchor parsing, Radar, name search | Checked against live pages (mainboard and SME), including the bugs this found |
 | Offer-document rule reader | Built and tested on **one** real RHP. Other companies' layouts may not be recognised; those fields then stay blank rather than wrong |
 | AI document reader and chatbot | Tested only with a scripted fake client. **Never run against the live API** |
-| Backtest harness and % forecast | Unit-tested on synthetic data (including tests that the scorer and the forecast cannot see the answer). **No real-data backtest has been run yet**: you supply the data. A ±3-point forecast is **not** promised; the tool measures how close it really gets |
+| Backtest harness and % forecast | Unit-tested on synthetic data (including tests that the scorer and the forecast cannot see the answer). A first real run on only 34 IPOs was **inconclusive** (score vs gain +0.18, interval −0.19 to +0.50; total subscription alone +0.63); see [docs/BACKTEST.md](docs/BACKTEST.md). A ±3-point forecast is **not** promised; the tool measures how close it really gets |
 | Predictive value of the verdicts | **Unproven.** Weights are judgement. Use *Backtest* and *Track record* to find out |
 | CI workflow | Written but runs for the first time when pushed |
 
