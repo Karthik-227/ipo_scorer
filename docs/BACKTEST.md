@@ -4,7 +4,7 @@ The *Backtest* tab (and `scripts/backtest.py`) test the scorer against what actu
 as a CSV; **nothing is fetched from the internet**.
 
 > **Status.** The harness is tested on synthetic data. The tables in this document come from made-up data to show the output format, **except**
-> the short section "A first real-data run" below, which is tiny (34 IPOs) and inconclusive. No conclusion should be drawn from either.
+> the section "A first real-data run" below (124 IPOs, with caveats). Treat both as illustrations, not proof.
 
 ## What you need
 
@@ -115,24 +115,38 @@ Suggested weights held up on the held-out IPOs and are reasonable to try.
 | Highest | 64-95       | 37 | 9.33      | 78.4         |
 ```
 
-## A first real-data run (tiny, inconclusive)
+## A first real-data run (124 IPOs; modest, with caveats)
 
-34 mainboard IPOs that opened between 25 Sep and 15 Dec 2026 and had listed, read from the openly visible parts of their public pages (the
-free list shows only the newest 50 rows, and category-wise subscription older than about three weeks is behind a paywall, so only total
-subscription was available for 21 of the 34). Target: NSE listing-day open versus issue price. GMP was not available.
+**Data.** 124 mainboard IPOs: 90 that listed in 2025 plus 34 that listed between 25 Sep and 15 Dec 2026. The 2025 names, issue prices and final-day
+GMP came from a spreadsheet the project owner supplied (95 equity IPOs; 90 could be matched to Chittorgarh's own page by listing date and issue price,
+5 could not). Listing prices, issue size and total subscription were read from each IPO's public page. Target: NSE listing-day **open** versus issue
+price. GMP is present for 104 of the 124.
 
 | result | value |
 |---|---|
-| Listing gains | mean +11.5%, median +4.7%, standard deviation 19.6 points, range −11.5% to +65.7%; 76% gained |
-| Scorer's listing score vs gain (rank correlation) | +0.18, 95% interval −0.19 to +0.50: **no reliable evidence** |
-| Total subscription alone (n=34) | +0.63 |
+| Listing gains | mean +9.6%, median +5.4%, standard deviation 17.2 points, range −39.6% to +65.7%; 71% gained |
+| Scorer's listing score vs gain (rank correlation) | **+0.14, 95% interval −0.05 to +0.31: no reliable evidence** |
+| Total subscription alone (n=124) | +0.64 |
 | QIB subscription alone (n=13) | +0.50 |
-| Simple forecast on total subscription, leave-one-out | typical miss 10.4 points; within ±3: 35%, ±5: 50%, ±10: 68% |
-| "Predict the median" | typical miss 12.2; within ±3: 15%, ±5: 44%, ±10: 76% |
+| **GMP alone (n=104)** | **+0.80** |
+| GMP used directly as the forecast (n=104) | typical miss 8.2 points; within ±3: 31%, ±5: 47%, ±10: 71%. It overstated the real gain by +4.7 points on average |
+| % forecast model, out of fold (n=124) | typical miss 7.9; within ±3: 38%, ±5: 52%, ±10: 73% |
+| "Predict the average gain" | typical miss 12.3; within ±3: 17% |
+| Held out: fit on the oldest 74, test on the newest 50 | model typical miss 8.5; within ±3: 34%, ±5: 42%, ±10: 74% |
 
-What this suggests, tentatively: demand carries most of the signal, the scorer's other factors added nothing detectable here, and a few very large
-listings (three at about +65%) dominate the spread, which is why ±3 points is hard. What it cannot tell you: 34 IPOs from one market regime is far too
-few, and for 21 of them the scorer was missing its main input. Treat it as a first look, not a result.
+**What it suggests (tentatively).** Demand and GMP carry nearly all the signal. The scorer's other factors added nothing detectable here, and for most of
+these IPOs the scorer was missing its main input (QIB/NII/retail breakdowns are paywalled for older IPOs). The fitted forecast is only slightly better than GMP
+used directly (typical miss 7.9 vs 8.2), a difference that is small relative to the noise at this sample size and was not shown to be reliable. A fixed ±3-point
+accuracy is not reachable for most IPOs: even with GMP it is hit about a third of the time.
+
+**What limits the trust you can put in it.**
+- The GMP column is from an unverified compilation (every row is labelled "Verified GMP", which cannot be checked), and GMP is unofficial by nature.
+- Its listing prices were checked and are right (89 of 90 matched the page's NSE open, the rest the BSE open), but its total-subscription figures differ from
+  Chittorgarh's (only 3 of 90 within 5%), probably because they are defined differently. The project uses the page's figure throughout, for consistency.
+- Coverage is uneven: March and April 2025 are absent from the supplied list, and January to September 2026 is mostly absent. If a list left IPOs out for
+  reasons related to how they performed, the results are biased and nothing here can detect that.
+- Three IPOs at about +65% and several large losses dominate the spread (heavy tails).
+- 5 names from the supplied list could not be matched and were left out.
 
 ## Limits you must keep in mind
 

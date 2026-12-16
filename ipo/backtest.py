@@ -113,6 +113,11 @@ def to_date(x):
     return pd.to_datetime(s, errors="coerce", dayfirst=True)
 
 
+def combine(frames: list[pd.DataFrame]) -> pd.DataFrame:
+    """Stack several CSVs that cover different periods. Columns need not match; duplicates (same name and date) are dropped later by load()."""
+    return pd.concat([f for f in frames if f is not None and len(f)], ignore_index=True, sort=False)
+
+
 @dataclass
 class LoadReport:
     mapping: dict = field(default_factory=dict)
@@ -538,6 +543,9 @@ def fit_gain_model(df: pd.DataFrame, ridge: float = 10.0, min_presence: float = 
              "baseline_gmp": accuracy(d["gmp_pct"], y) if "gmp_pct" in d and d["gmp_pct"].notna().sum() >= 10 else None,
              "dates": [str(d["listing_date"].min().date()), str(d["listing_date"].max().date())] if "listing_date" in d and d["listing_date"].notna().any() else None,
              "spread_sd": float(y.std())}
+    if "gmp_pct" in d and (d["gmp_pct"].notna() & y.notna()).sum() >= 10:
+        gm = d["gmp_pct"].notna()
+        model["gmp_bias"] = {"n": int(gm.sum()), "mean_overstatement_pts": float((d.loc[gm, "gmp_pct"] - y[gm]).mean())}  # positive = GMP overstated the gain
     return model
 
 
@@ -551,7 +559,8 @@ def predict_gain(model: dict, fields: dict, score_raw: float | None = None) -> d
     point = float(_predict_core({"mu": model["mu"], "sd": model["sd"], "beta": model["beta"], "intercept": model["intercept"], "cols": model["features"]}, X).iloc[0])
     q = model["resid_q"]
     return {"point": point, "low": point + q["p10"], "high": point + q["p90"], "missing": missing, "n_train": model["n_train"],
-            "uses_subscription": bool(sub - set(missing)), "accuracy": model["oof"], "baseline_mean": model["baseline_mean"], "baseline_gmp": model.get("baseline_gmp")}
+            "uses_subscription": bool(sub - set(missing)), "accuracy": model["oof"], "baseline_mean": model["baseline_mean"], "baseline_gmp": model.get("baseline_gmp"),
+            "gmp_bias": model.get("gmp_bias"), "needs_gmp": "gmp_pct" in model["features"], "gmp_missing": "gmp_pct" in missing}
 
 
 def save_model(model: dict, path: Path | None = None) -> Path:

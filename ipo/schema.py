@@ -116,6 +116,7 @@ FIELDS: list[Field] = [
     F("qib_x", "QIB subscription", "demand", "num", "Institutional bids. The most informative demand signal, but only once final.", "x", 0, 10000, source="exchange"),
     F("nii_x", "NII / HNI subscription", "demand", "num", "", "x", 0, 10000, source="exchange"),
     F("retail_x", "Retail subscription", "demand", "num", "", "x", 0, 10000, source="exchange"),
+    F("total_x", "Total subscription (x)", "demand", "num", "Overall subscription as shown on the exchange page. Used by the % forecast; the score itself uses the QIB / NII / retail figures above.", "x", 0, 10000, source="exchange"),
 
     # ---- market mood ----
     F("nifty_30d_return", "Nifty 30-day return", "market", "num", "Auto-fetch on the Market tab.", "%", -50, 50, source="market"),

@@ -331,6 +331,11 @@ with t_quick:
                 st.caption(f"Fitted on {fcast['n_train']} past IPOs. On those, its typical miss was {a['mae']:.1f} points; it landed within ±3 points {a['within3']:.0f}% of the time "
                            f"(±5: {a['within5']:.0f}%, ±10: {a['within10']:.0f}%). Just guessing the average would miss by {b0['mae']:.1f}"
                            + (f"; GMP alone by {g0['mae']:.1f}." if g0 else "."))
+                if fcast["needs_gmp"] and fcast["gmp_missing"]:
+                    st.warning("No GMP entered. The track record above was measured on IPOs that HAD a GMP; without it this forecast is much less reliable. Enter the last-day GMP (as % of the issue price) in the GMP box.")
+                if fcast.get("gmp_bias") and fcast["needs_gmp"] and not fcast["gmp_missing"]:
+                    gb = fcast["gmp_bias"]
+                    st.caption(f"On the {gb['n']} past IPOs with a GMP, the grey-market premium overstated the real listing gain by {gb['mean_overstatement_pts']:+.1f} points on average; the forecast already allows for that.")
                 if not fcast["uses_subscription"]:
                     st.warning("No subscription numbers yet, so this leans on averages. Treat it as a very rough guide and re-run after the issue closes.")
                 elif not ss.ipo.get("subs_final"):
@@ -965,10 +970,10 @@ with t_bt:
     tpl = Path(__file__).parent / "docs" / "backtest_template.csv"
     if tpl.exists():
         st.download_button("Download the CSV template (3 made-up rows)", tpl.read_bytes(), "backtest_template.csv", "text/csv")
-    up = st.file_uploader("CSV of past IPOs", type=["csv"], key="bt_csv")
-    if up is not None:
+    up = st.file_uploader("CSV of past IPOs (you can select several files covering different periods)", type=["csv"], key="bt_csv", accept_multiple_files=True)
+    if up:
         try:
-            raw_bt = pd.read_csv(up, sep=None, engine="python", encoding="utf-8-sig", encoding_errors="replace")
+            raw_bt = backtest.combine([pd.read_csv(f, sep=None, engine="python", encoding="utf-8-sig", encoding_errors="replace") for f in up])
         except Exception as e:
             raw_bt = None
             st.error(f"Could not read that file as a CSV: {e}")

@@ -59,6 +59,8 @@ def analyse(url: str, client=None, use_docs: bool = False) -> dict:
                 continue
             if kind == "sub":
                 fields.update(res["fields"])
+                if res.get("total_x") is not None:
+                    fields["total_x"] = res["total_x"]  # overall subscription: an input of the % forecast
                 extras["sub"] = res
             elif kind == "market":
                 fields.update(res["fields"])

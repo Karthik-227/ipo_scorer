@@ -175,6 +175,7 @@ def test_pipeline_assembles_fields_and_fails_soft(monkeypatch):
     out = pipeline.analyse("https://www.chittorgarh.com/ipo/acme-ipo/1/")
     f = out["fields"]
     assert f["roce"] == 20.0 and f["qib_x"] == 2.0 and f["anchor_marquee_share"] == 60.0 and f["buzz_volume"] == 5.0 and f["india_vix"] == 14.0
+    assert f["total_x"] == 1.0  # overall subscription now flows through to the % forecast
     assert "news_gov_severity" not in f  # news failed: nothing invented
     assert any(not ok and "News failed" in m for ok, m in out["log"])
 

@@ -1,6 +1,7 @@
 """Backtest the scorer on a CSV of past IPOs that you supply.
 
     python scripts/backtest.py my_ipos.csv
+    python scripts/backtest.py ipos_2026.csv ipos_2025.csv        (several files covering different periods are combined)
     python scripts/backtest.py my_ipos.csv --tune --out report.md
     python scripts/backtest.py my_ipos.csv --map qib_x="QIB Subs" --map listing_price="Day-1 Open" --include-sme
 
@@ -24,7 +25,7 @@ def main() -> int:
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("csv", help="CSV of past IPOs (see docs/BACKTEST.md)")
+    ap.add_argument("csv", nargs="+", help="one or more CSVs of past IPOs (see docs/BACKTEST.md); several files are combined")
     ap.add_argument("--include-sme", action="store_true", help="keep SME IPOs (default: mainboard only)")
     ap.add_argument("--map", action="append", default=[], metavar="FIELD=COLUMN", help="override a column mapping, e.g. qib_x=\"QIB Subs\"")
     ap.add_argument("--train-frac", type=float, default=0.6, help="share of the OLDEST IPOs used for learning; the rest is the untouched test (default 0.6)")
@@ -33,7 +34,8 @@ def main() -> int:
     ap.add_argument("--out", help="also write the report to this .md file")
     a = ap.parse_args()
 
-    raw = pd.read_csv(a.csv, sep=None, engine="python", encoding="utf-8-sig", encoding_errors="replace")
+    raw = backtest.combine([pd.read_csv(f, sep=None, engine="python", encoding="utf-8-sig", encoding_errors="replace") for f in a.csv])
+    print(f"Read {len(a.csv)} file(s), {len(raw)} rows in total.")
     mapping = dict(m.split("=", 1) for m in a.map if "=" in m)
     try:
         df, rep = backtest.load(raw, mapping, include_sme=a.include_sme)

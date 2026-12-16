@@ -280,3 +280,24 @@ def test_forecast_uses_total_subscription_when_that_is_all_there_is():
     assert "log_total" in m["features"] and not {"log_qib", "log_nii", "log_retail"} & set(m["features"])
     p = bt.predict_gain(m, {"total_x": 50.0}, None)
     assert p["uses_subscription"] and bt.predict_gain(m, {"total_x": 50.0}, None)["point"] > bt.predict_gain(m, {"total_x": 1.2}, None)["point"]
+
+
+def test_several_csvs_are_combined_deduplicated_and_ordered_by_date():
+    a, b = synth(60, seed=1), synth(60, seed=2)
+    b["Listing Date"] = pd.date_range("2021-01-04", periods=60, freq="5D").strftime("%d-%b-%Y")  # an older period
+    b["Extra Column"] = 1  # columns need not match between files
+    both = bt.combine([a, b, a.head(10)])  # the last frame repeats ten rows already in `a`
+    df, rep = bt.load(both, include_sme=True)
+    assert rep.dropped_duplicate == 10 and len(df) == 120
+    assert df["listing_date"].is_monotonic_increasing and df["listing_date"].iloc[0].year == 2021
+
+
+def test_model_records_gmp_bias_and_flags_a_missing_gmp():
+    df = scored(200, noise=6)
+    df["gmp_pct"] = df["listing_gain_pct"] + 4.0 + np.random.default_rng(3).normal(0, 3, len(df))  # a made-up GMP that overstates by about 4 points
+    m = bt.fit_gain_model(df)
+    assert m["gmp_bias"]["n"] == 200 and 3.0 < m["gmp_bias"]["mean_overstatement_pts"] < 5.0
+    with_gmp = bt.predict_gain(m, {"gmp_pct": 20.0, "total_x": 30.0}, 60.0)
+    without = bt.predict_gain(m, {"total_x": 30.0}, 60.0)
+    assert with_gmp["needs_gmp"] and not with_gmp["gmp_missing"] and without["gmp_missing"]
+    assert with_gmp["point"] < 20.0 + 1  # the forecast allows for GMP overstating the gain
