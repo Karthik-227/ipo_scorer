@@ -67,13 +67,29 @@ APPLY: good to hold long term; listing gain not confirmed yet
 
 Python 3.11+ is required (Streamlit 1.68 needs it).
 
-```bash
+**Windows (PowerShell):**
+
+```powershell
 git clone https://github.com/Karthik-227/ipo_scorer.git
 cd ipo_scorer
-python -m venv .venv && source .venv/bin/activate     # Windows: .venv\Scripts\Activate.ps1
+python -m venv .venv
+.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 python -m streamlit run app.py
 ```
+
+**macOS / Linux:**
+
+```bash
+git clone https://github.com/Karthik-227/ipo_scorer.git
+cd ipo_scorer
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+python -m streamlit run app.py
+```
+
+Run the commands **inside the folder that contains `app.py`**. The virtual environment is optional; skip the `venv` and `Activate` lines to install globally.
 
 Open <http://localhost:8501>, type a company name, and press **Analyse**. Full walkthrough, the meaning of each verdict,
 what is automatic vs manual, and troubleshooting: **[docs/USAGE.md](docs/USAGE.md)**.

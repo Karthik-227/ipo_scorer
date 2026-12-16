@@ -5,8 +5,10 @@ Thanks for looking. This is a small personal project, so keep changes focused.
 ## Setup
 
 ```bash
-git clone https://github.com/Karthik-227/ipo_scorer.git && cd ipo_scorer
-python -m venv .venv && source .venv/bin/activate        # Windows: .venv\Scripts\Activate.ps1
+git clone https://github.com/Karthik-227/ipo_scorer.git
+cd ipo_scorer
+python -m venv .venv
+source .venv/bin/activate        # Windows PowerShell: .venv\Scripts\Activate.ps1
 pip install -r requirements-dev.txt
 python -m pytest -q
 python -m streamlit run app.py
