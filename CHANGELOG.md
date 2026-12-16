@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **My IPOs is now fully editable**: the ledger is an editable table (change any value, rename, add, delete with confirmation) with a Save button, plain-language validation (e.g. allotted more than applied), partial sales (new *shares sold*; held shares are not counted as profit), *money blocked*, and one-click helpers (fill price, lot size and listing price from the IPO's public page, not allotted, all lots allotted, sold at listing price). Editing what the app said replaces the stale recorded scores. Existing databases are upgraded in place. Empty values no longer show as "None" text in the summary figures.
 - **GMP-anchored forecast** (headline model, used whenever a GMP is entered): a straight-line correction of GMP plus total subscription, with 80% ranges measured separately for each GMP size. The pooled ridge model is now only a labelled fallback when no GMP is entered. Prompted by 201 real IPOs (2024-2026): on the same IPOs the ranking of the close methods flipped once a hotter regime was included (all gaps under a point), and the regime-robust design was preferred. Docs corrected to compare methods on identical IPOs.
 - Inputs are capped to the range seen in training, and the app notes when it capped something; the Quick check card shows your GMP beside the forecast.
 - Issue-size column headers such as "Issue Size (Rs Cr)" are now recognised by the importer.

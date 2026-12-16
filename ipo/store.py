@@ -28,10 +28,14 @@ CREATE TABLE IF NOT EXISTS my_ipos (
   app_headline TEXT, app_listing_verdict TEXT, app_listing_score REAL, app_long_verdict TEXT, app_long_score REAL, app_confidence TEXT,
   gmp_pct REAL, predicted_gain_pct REAL,
   issue_price REAL, lot_size INTEGER, lots_applied INTEGER, shares_allotted INTEGER,
-  listing_price REAL, sell_price REAL, charges REAL, notes TEXT, updated TEXT);
+  listing_price REAL, sell_price REAL, charges REAL, notes TEXT, updated TEXT, shares_sold INTEGER);
 CREATE TABLE IF NOT EXISTS outcomes (
   name TEXT PRIMARY KEY, listing_gain_pct REAL, ret_30d REAL, ret_180d REAL, applied INTEGER, notes TEXT, recorded TEXT);
 """
+
+
+# columns added after the first release: an older database is upgraded in place (no data is touched)
+UPGRADES = {"my_ipos": [("shares_sold", "INTEGER")]}
 
 
 def _conn(path: Path | None = None) -> sqlite3.Connection:
@@ -39,6 +43,12 @@ def _conn(path: Path | None = None) -> sqlite3.Connection:
     p.parent.mkdir(parents=True, exist_ok=True)
     c = sqlite3.connect(p)
     c.executescript(SCHEMA)
+    for table, cols in UPGRADES.items():
+        have = {r[1] for r in c.execute(f"PRAGMA table_info({table})")}
+        for col, typ in cols:
+            if col not in have:
+                c.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
+        c.commit()
     return c
 
 
@@ -160,7 +170,7 @@ def sub_history(ipo_id: str, path=None) -> pd.DataFrame:
 
 MY_COLS = ("name", "applied_on", "board", "app_headline", "app_listing_verdict", "app_listing_score", "app_long_verdict", "app_long_score",
            "app_confidence", "gmp_pct", "predicted_gain_pct", "issue_price", "lot_size", "lots_applied", "shares_allotted",
-           "listing_price", "sell_price", "charges", "notes")
+           "listing_price", "sell_price", "charges", "notes", "shares_sold")
 
 
 def save_my_ipo(row: dict, path=None) -> None:
@@ -199,3 +209,15 @@ def get_outcome(name: str, path=None) -> dict | None:
         c.row_factory = sqlite3.Row
         r = c.execute("SELECT * FROM outcomes WHERE name=?", (name,)).fetchone()
     return dict(r) if r else None
+
+
+def rename_my_ipo(old: str, new: str, path=None) -> None:
+    """Rename an IPO in the ledger and in the saved inputs, decision snapshot and outcome that share its name, so nothing is orphaned."""
+    old, new = old.strip(), new.strip()
+    if not new:
+        raise ValueError("IPO needs a name.")
+    with _conn(path) as c:
+        if old.casefold() != new.casefold() and any(c.execute(f"SELECT 1 FROM {t} WHERE name=?", (new,)).fetchone() for t in ("my_ipos", "ipos", "snapshots", "outcomes")):
+            raise ValueError(f"“{new}” already exists.")
+        for t in ("my_ipos", "ipos", "snapshots", "outcomes"):
+            c.execute(f"UPDATE {t} SET name=? WHERE name=?", (new, old))

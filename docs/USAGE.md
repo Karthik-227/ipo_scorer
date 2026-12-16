@@ -89,14 +89,22 @@ The analysis takes about 25 seconds when the offer-document option is ticked (it
 1. After a verdict you act on, press **📌 I applied to this IPO: record my decision** under it. This locks the scores as your
    decision snapshot and creates the entry, with the app's verdict, issue price, lot size and GMP filled in.
    (SME IPOs are refused: the ledger is for mainboard IPOs only.)
-2. After allotment and listing, open **💼 My IPOs**, select the entry and fill in **shares allotted** (0 if not allotted),
-   **listing price**, optionally a different **sell price**, and **charges**.
-3. The tab shows **listing gain %**, **net profit ₹**, **return on money used**, the allotment rate, and whether the app's
-   call was right, with predicted-vs-actual and profit charts and a CSV download.
+2. Everything in **💼 My IPOs** is **editable in the table**: double-click a cell, change it, press **💾 Save changes**.
+   You can fix any value, rename an IPO, change what the app said (for IPOs you logged by hand), add a row with the **＋** row at the
+   bottom, or delete rows (tick them and press Delete, then confirm). Mistakes (for example more shares allotted than you applied
+   for) are flagged in plain words and nothing is saved until they are fixed.
+3. After allotment and listing fill in **shares allotted** (0 if not allotted), **listing price**, optionally **shares sold** (blank = all
+   of them; use it for a partial sale) and a different **sell price** (blank = the listing price), and **charges**.
+   The **Quick actions** under the table do the common steps in one click: *Fill from Chittorgarh* (final issue price, lot size and, once
+   listed, the NSE listing price, read from that IPO's public page), *Not allotted*, *All lots allotted*, *Sold at listing price*.
+   **Add an IPO by name** looks the IPO up and creates the entry for you.
+4. The tab shows **money blocked**, **listing gain %**, **net profit ₹**, **return on money used**, the allotment rate, and whether the
+   app's call was right, with predicted-vs-actual and profit charts and a CSV download.
 
 Definitions (all **before income tax**):
 - listing gain % = (listing price ÷ issue price − 1) × 100
-- net profit = shares allotted × (sell price − issue price) − charges (sell price defaults to the listing price)
+- net profit = shares sold × (sell price − issue price) − charges (sell price defaults to the listing price; shares sold defaults to all shares allotted; shares you still hold are not counted until sold)
+- money blocked = lots applied × lot size × issue price
 - the app's call is *right* when it was favourable (APPLY / LEAN APPLY) and the IPO gained, or not favourable and it did not
 - **Predicted %** is *your* forecast, pre-filled from the GMP at the time. The app gives a verdict and score, not a percentage.
 

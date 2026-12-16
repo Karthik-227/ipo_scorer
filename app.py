@@ -423,6 +423,7 @@ with t_quick:
                                    "gmp_pct": gmp, "predicted_gain_pct": old.get("predicted_gain_pct") if old.get("predicted_gain_pct") is not None else (round(fc_now["point"], 1) if fc_now else gmp),
                                    "issue_price": old.get("issue_price") or ss.ipo.get("price_band_high"), "lot_size": old.get("lot_size") or qx.get("lot_size"),
                                    "lots_applied": old.get("lots_applied") or 1})
+                ss.my_editor_v = ss.get("my_editor_v", 0) + 1  # refresh the My IPOs table
                 st.success("Recorded. After allotment and listing, add the result in the 💼 My IPOs tab.")
     else:
         st.caption("Type a company name or paste a link, then press Analyse to begin.")
@@ -858,9 +859,14 @@ def pct_txt(x, signed=False):
 
 with t_my:
     st.subheader("My IPOs")
-    st.caption("IPOs you applied to on the strength of this app's verdict (mainboard only). Add the result after listing to see how the app's call and your forecast compared with reality. All money figures are before income tax.")
+    st.caption("IPOs you applied to (mainboard only). Edit everything directly in the table below, then press **Save changes**. Add the allotment and listing result afterwards to see how the app's call "
+               "and your forecast compared with reality. All money figures are before income tax.")
     if ss.get("my_msg"):
         st.success(ss.pop("my_msg"))
+    ss.setdefault("my_editor_v", 0)
+    if ss.get("my_orig_v") != ss.my_editor_v:  # a frozen copy of what the table shows, so "edit, then save" always lines up with what you saw
+        ss.my_orig, ss.my_orig_v = store.list_my_ipos(), ss.my_editor_v
+    orig = ss.my_orig
     my_rows = store.list_my_ipos()
     sm = ledger.summary(my_rows)
     c = st.columns(6)
@@ -873,19 +879,151 @@ with t_my:
     if sm["applied"] and sm["calls_rated"] < 8:
         st.caption("⚠️ Very few results so far: treat hit rate and averages as anecdotes, not proof.")
 
+    # ---------------------------------------------------------------- the editable table
+    st.markdown("#### Your applied IPOs")
+    st.caption("Double-click a cell to edit. Add an IPO with the **＋** row at the bottom; remove one by ticking its row and pressing Delete. Grey columns are calculated. "
+               "Leave **Shares sold** blank if you sold everything you were allotted; leave **Sell price** blank to assume the listing price.")
+
+    def _d(v):
+        try:
+            return dt.date.fromisoformat(v) if v else None
+        except ValueError:
+            return None
+    COMPUTED = ["Money blocked ₹", "Actual %", "Off by (pp)", "Net profit ₹", "Status", "App right?"]
+    recs = []
+    for r_ in orig:
+        d_ = ledger.derive(r_)
+        rec = {lbl: (_d(r_.get(f)) if f == "applied_on" else r_.get(f)) for lbl, f in ledger.EDIT_COLUMNS}
+        rec.update({"Money blocked ₹": d_["money_blocked"], "Actual %": d_["listing_gain_pct"], "Off by (pp)": d_["prediction_error_pct"], "Net profit ₹": d_["net_profit"],
+                    "Status": d_["status"], "App right?": "" if d_["call_right"] is None else ("✅" if d_["call_right"] else "❌")})
+        recs.append(rec)
+    cols_order = [lbl for lbl, _ in ledger.EDIT_COLUMNS] + COMPUTED
+    ed_df = pd.DataFrame(recs, columns=cols_order)
+    for col_ in ("Lots applied", "Lot size", "Issue price ₹", "Predicted %", "Shares allotted", "Listing price ₹", "Shares sold", "Sell price ₹", "Charges ₹", "Money blocked ₹", "Actual %", "Off by (pp)", "Net profit ₹"):
+        ed_df[col_] = pd.to_numeric(ed_df[col_], errors="coerce")
+    cfg_ = {
+        "IPO": st.column_config.TextColumn("IPO", required=True, width="medium"),
+        "Applied on": st.column_config.DateColumn("Applied on", format="YYYY-MM-DD"),
+        "Lots applied": st.column_config.NumberColumn("Lots applied", min_value=1, step=1, format="%d"),
+        "Lot size": st.column_config.NumberColumn("Lot size", min_value=1, step=1, format="%d", help="Shares per lot"),
+        "Issue price ₹": st.column_config.NumberColumn("Issue price ₹", min_value=0.0, step=1.0, format="%.2f", help="The final price, once announced (the upper band until then)"),
+        "Predicted %": st.column_config.NumberColumn("Predicted %", step=0.5, format="%.1f", help="Your forecast of the listing gain"),
+        "App said": st.column_config.SelectboxColumn("App said", options=list(ledger.VERDICTS), help="The app's listing-day verdict when you decided. Changing it replaces what was recorded."),
+        "Shares allotted": st.column_config.NumberColumn("Shares allotted", min_value=0, step=1, format="%d", help="Blank until you know; 0 if not allotted"),
+        "Listing price ₹": st.column_config.NumberColumn("Listing price ₹", min_value=0.0, step=1.0, format="%.2f", help="The price it listed at (NSE open)"),
+        "Shares sold": st.column_config.NumberColumn("Shares sold", min_value=0, step=1, format="%d", help="Blank = everything allotted"),
+        "Sell price ₹": st.column_config.NumberColumn("Sell price ₹", min_value=0.0, step=1.0, format="%.2f", help="Blank = the listing price"),
+        "Charges ₹": st.column_config.NumberColumn("Charges ₹", min_value=0.0, step=1.0, format="%.2f", help="Brokerage, DP charges, STT. Profit is before income tax."),
+        "Notes": st.column_config.TextColumn("Notes", width="large"),
+        "Money blocked ₹": st.column_config.NumberColumn("Money blocked ₹", format="₹%,.0f", help="Lots × lot size × issue price: what the application froze"),
+        "Actual %": st.column_config.NumberColumn("Actual %", format="%+.1f%%"), "Off by (pp)": st.column_config.NumberColumn("Off by (pp)", format="%+.1f"),
+        "Net profit ₹": st.column_config.NumberColumn("Net profit ₹", format="₹%+,.0f")}
+    edited_df = st.data_editor(ed_df, key=f"my_editor_{ss.my_editor_v}", hide_index=True, num_rows="dynamic", width="stretch", column_config=cfg_, disabled=COMPUTED)
+    label2field = {lbl: f for lbl, f in ledger.EDIT_COLUMNS}
+    edited = {int(i): {label2field[lbl]: row[lbl] for lbl in label2field} for i, row in edited_df.iterrows()}
+    plan = ledger.plan_changes(orig, edited)
+    n_added = len([i for i in edited if i >= len(orig) and edited[i].get("name")])
+    n_changed = len(plan["save"]) - n_added
+    dirty = bool(plan["save"] or plan["delete"])
+    if plan["errors"]:
+        st.error("Fix these before saving:\n\n" + "\n".join(f"- {e}" for e in plan["errors"]))
+    elif dirty:
+        st.info(f"Unsaved changes: {max(n_changed, 0)} edited, {n_added} added, {len(plan['delete'])} removed" + (f", {len(plan['renames'])} renamed" if plan["renames"] else "") + ".")
+    sv1, sv2, sv3 = st.columns([1, 1, 3])
+    confirm_del = False
+    if plan["delete"]:
+        confirm_del = sv3.checkbox(f"Yes, delete {len(plan['delete'])} entr{'y' if len(plan['delete']) == 1 else 'ies'}: " + ", ".join(plan["delete"][:4]) + ("…" if len(plan["delete"]) > 4 else ""), key=f"my_confirm_del_{ss.my_editor_v}")
+    if sv1.button("💾 Save changes", type="primary", disabled=(not dirty) or bool(plan["errors"]) or (bool(plan["delete"]) and not confirm_del)):
+        try:
+            for old, new in plan["renames"]:
+                store.rename_my_ipo(old, new)
+            for row_ in plan["save"]:
+                store.save_my_ipo(row_)
+                gain_ = ledger.derive(row_)["listing_gain_pct"]
+                if gain_ is not None and store.get_snapshot(row_["name"]):  # feeds the Track record (score vs GMP) without erasing later returns
+                    o_ = store.get_outcome(row_["name"]) or {}
+                    store.save_outcome(row_["name"], listing_gain_pct=gain_, ret_30d=o_.get("ret_30d"), ret_180d=o_.get("ret_180d"), applied=True, notes=o_.get("notes") or "from My IPOs")
+            for nm_ in plan["delete"]:
+                store.delete_my_ipo(nm_)
+            ss.my_msg = f"Saved: {len(plan['save'])} added or edited, {len(plan['delete'])} deleted."
+            ss.my_editor_v += 1
+            st.rerun()
+        except ValueError as e:
+            st.error(str(e))
+    if sv2.button("↩ Discard edits / reload", disabled=False):
+        ss.my_editor_v += 1
+        st.rerun()
+
+    # ---------------------------------------------------------------- one-click helpers (act on one saved entry)
+    if orig:
+        st.markdown("#### Quick actions")
+        st.caption("These save straight away, so save any table edits first." if not dirty else "⚠️ You have unsaved table edits: save or discard them before using these.")
+        qa1, qa2 = st.columns([2, 3])
+        pick_ = qa1.selectbox("IPO", [r_["name"] for r_ in orig], key="my_qa_pick", disabled=dirty)
+        cur_ = store.get_my_ipo(pick_) if pick_ else None
+        bq = st.columns(4)
+        over_ = qa2.checkbox("Overwrite values that are already filled in", value=False, key="my_qa_over", disabled=dirty)
+
+        def _apply(row2, msg):
+            store.save_my_ipo(row2)
+            ss.my_msg, ss.my_editor_v = msg, ss.my_editor_v + 1
+            st.rerun()
+        if cur_ is not None:
+            if bq[0].button("🔎 Fill from Chittorgarh", disabled=dirty, help="Reads this IPO's public page: final issue price, lot size and, once listed, the NSE listing price."):
+                try:
+                    with st.spinner("Reading the IPO's page…"):
+                        info_ = ledger.lookup(pick_)
+                    if info_.get("board") == "SME":
+                        st.error("That is an SME IPO; this ledger is for mainboard IPOs only.")
+                    else:
+                        new_, ch_ = ledger.fill_from_listing(cur_, info_, overwrite=over_)
+                        if not ch_:
+                            st.info("Nothing to fill in: the values on the page match yours or yours are already set (tick “Overwrite” to replace them)." + ("" if info_["listed"] else " This IPO has not listed yet, so there is no listing price."))
+                        else:
+                            _apply(new_, "Filled from Chittorgarh: " + "; ".join(ch_) + ("" if info_["price_is_final"] or "issue price" not in "; ".join(ch_) else " (the issue price is the upper band until the final price is announced)."))
+                except ValueError as e:
+                    st.error(str(e))
+                except Exception as e:
+                    st.error(f"Could not read the page: {type(e).__name__}: {e}")
+            if bq[1].button("✖ Not allotted", disabled=dirty):
+                _apply(ledger.mark_not_allotted(cur_), f"{pick_}: marked as not allotted.")
+            if bq[2].button("✔ All lots allotted", disabled=dirty):
+                try:
+                    _apply(ledger.mark_all_allotted(cur_), f"{pick_}: all applied lots allotted.")
+                except ValueError as e:
+                    st.error(str(e))
+            if bq[3].button("💰 Sold at listing price", disabled=dirty):
+                try:
+                    _apply(ledger.sold_at_listing(cur_), f"{pick_}: everything sold at the listing price.")
+                except ValueError as e:
+                    st.error(str(e))
+
+    # ---------------------------------------------------------------- add by name (reads the IPO's page)
+    st.markdown("#### Add an IPO by name")
+    ad1, ad2 = st.columns([4, 1])
+    look = ad1.text_input("Name or link: its price, lot size and (if listed) listing price are filled in for you", key="my_lookup", label_visibility="visible")
+    if ad2.button("Look up and add", disabled=not look or dirty, width="stretch"):
+        try:
+            with st.spinner("Reading the IPO's page…"):
+                info_ = ledger.lookup(look)
+            nm_ = info_.get("name") or look.strip()
+            if info_.get("board") == "SME":
+                st.error(f"{nm_} is an SME IPO. This ledger is for mainboard IPOs only.")
+            elif any(r_["name"].casefold() == nm_.casefold() for r_ in my_rows):
+                st.warning(f"{nm_} is already in your list: edit it in the table.")
+            else:
+                store.save_my_ipo({"name": nm_, "applied_on": dt.date.today().isoformat(), "board": info_.get("board") or "Mainboard", "lots_applied": 1, "lot_size": info_.get("lot_size"),
+                                   "issue_price": info_.get("issue_price"), "listing_price": info_.get("listing_price")})
+                ss.my_msg, ss.my_editor_v = f"Added {nm_}. Adjust the lots, allotment and anything else in the table.", ss.my_editor_v + 1
+                st.rerun()
+        except ValueError as e:
+            st.error(str(e))
+        except Exception as e:
+            st.error(f"Could not read the page: {type(e).__name__}: {e}")
+
+    # ---------------------------------------------------------------- results
     if my_rows:
         ds = [ledger.derive(r) for r in my_rows]
-        tbl = pd.DataFrame([{
-            "IPO": d["name"], "Applied on": d.get("applied_on"), "App said": d.get("app_headline") or d.get("app_listing_verdict"),
-            "Predicted %": d.get("predicted_gain_pct"), "Actual %": d["listing_gain_pct"], "Off by (pp)": d["prediction_error_pct"],
-            "Shares allotted": d.get("shares_allotted"), "Net profit ₹": d["net_profit"], "Status": d["status"],
-            "App right?": "" if d["call_right"] is None else ("✅" if d["call_right"] else "❌")} for d in ds])
-        for col_ in ("Predicted %", "Actual %", "Off by (pp)", "Shares allotted", "Net profit ₹"):
-            tbl[col_] = pd.to_numeric(tbl[col_], errors="coerce")
-        st.dataframe(tbl, hide_index=True, width="stretch", column_config={
-            "Predicted %": st.column_config.NumberColumn(format="%+.1f%%"), "Actual %": st.column_config.NumberColumn(format="%+.1f%%"),
-            "Off by (pp)": st.column_config.NumberColumn(format="%+.1f"), "Net profit ₹": st.column_config.NumberColumn(format="₹%+,.0f")})
-        st.caption("Predicted % = pre-filled when you recorded the decision: the app's forecast if one is fitted (🧪 Backtest), otherwise the grey-market premium. Edit it to your own view if you prefer. The app itself gives a verdict and score, not a percentage. “Off by” = actual minus predicted, in percentage points.")
         g1, g2 = st.columns(2)
         pr = [d for d in ds if d["net_profit"] is not None]
         if pr:
@@ -901,81 +1039,13 @@ with t_my:
             g2.plotly_chart(fig, width="stretch")
         if sm["best"]:
             st.caption(f"Best: {sm['best'][0]} ({inr(sm['best'][1], True)}) · Worst: {sm['worst'][0]} ({inr(sm['worst'][1], True)})")
-        st.download_button("Download my IPO ledger (CSV)", tbl.to_csv(index=False).encode("utf-8"), "my_ipos.csv", "text/csv")
+        csv_ = pd.DataFrame([{**{lbl: r_.get(f) for lbl, f in ledger.EDIT_COLUMNS}, "Actual %": ledger.derive(r_)["listing_gain_pct"], "Net profit ₹": ledger.derive(r_)["net_profit"],
+                              "Status": ledger.derive(r_)["status"]} for r_ in my_rows])
+        st.download_button("Download my IPO ledger (CSV)", csv_.to_csv(index=False).encode("utf-8"), "my_ipos.csv", "text/csv")
+        st.caption("Predicted % = pre-filled when you recorded the decision: the app's forecast if one is fitted (🧪 Backtest), otherwise the grey-market premium; edit it to your own view if you prefer. "
+                   "The app gives a verdict and a score, not a percentage. “Off by” = actual minus predicted, in percentage points.")
     else:
-        st.info("Nothing here yet. Press “📌 I applied to this IPO” under a verdict in Quick check, or add an entry below.")
-
-    st.markdown("#### Add or update an entry")
-    NEW = "➕ New entry"
-    choice = st.selectbox("Entry", [NEW] + [r["name"] for r in my_rows], key="my_choice")
-    cur = store.get_my_ipo(choice) if choice != NEW else None
-    pre = None
-    if cur is None:
-        lc1, lc2 = st.columns([4, 1])
-        look = lc1.text_input("Find the IPO (name or link) to pre-fill its price and lot size", key="my_lookup")
-        if lc2.button("Look up", disabled=not look, width="stretch"):
-            try:
-                ss.my_prefill = ledger.lookup(look)
-            except Exception as e:
-                ss.my_prefill = None
-                st.error(f"{e}")
-        pre = ss.get("my_prefill")
-    blocked = bool(pre and pre.get("board") == "SME")
-    if blocked:
-        st.error(f"{pre['name']} is an SME IPO. This ledger is for mainboard IPOs only.")
-    base = cur or pre or {}
-
-    def _date(v):
-        try:
-            return dt.date.fromisoformat(v) if v else dt.date.today()
-        except ValueError:
-            return dt.date.today()
-
-    if cur and cur.get("app_headline"):
-        st.caption(f"The app said at the time: **{cur['app_headline']}** (listing {cur.get('app_listing_score') and round(cur['app_listing_score'])}/100, long-term {cur.get('app_long_score') and round(cur['app_long_score'])}/100, confidence {cur.get('app_confidence')}). GMP then: {pct_txt(cur.get('gmp_pct'), True)}.")
-    with st.form(f"my_form_{choice}_{(pre or {}).get('name')}"):
-        f1, f2, f3 = st.columns(3)
-        name_in = f1.text_input("IPO name", value=base.get("name") or "", disabled=cur is not None)
-        applied_in = f2.date_input("Applied on", value=_date((cur or {}).get("applied_on")))
-        lots_in = f3.number_input("Lots applied", min_value=1, step=1, value=int((cur or {}).get("lots_applied") or 1))
-        g1_, g2_, g3_ = st.columns(3)
-        ip_in = g1_.number_input("Issue price ₹ (the final price, once announced)", min_value=0.0, step=1.0, format="%.2f", value=base.get("issue_price"))
-        lot_in = g2_.number_input("Lot size (shares)", min_value=1, step=1, value=(int(base["lot_size"]) if base.get("lot_size") else None))
-        pred_in = g3_.number_input("Predicted listing gain %", step=0.5, format="%.1f", value=(cur or {}).get("predicted_gain_pct"),
-                                   help="Your forecast. Pre-filled from the GMP when you used the “I applied” button.")
-        h1, h2, h3 = st.columns(3)
-        allot_in = h1.number_input("Shares allotted", min_value=0, step=1, value=((cur or {}).get("shares_allotted")),
-                                   help="Leave empty until you know. Enter 0 if you were not allotted.")
-        list_in = h2.number_input("Listing price ₹", min_value=0.0, step=1.0, format="%.2f", value=(cur or {}).get("listing_price"), help="The price it listed at.")
-        sell_in = h3.number_input("Sell price ₹ (if different)", min_value=0.0, step=1.0, format="%.2f", value=(cur or {}).get("sell_price"),
-                                  help="Leave empty to assume you sold at the listing price.")
-        chg_in = st.number_input("Charges ₹ (brokerage, DP charges, STT)", min_value=0.0, step=1.0, format="%.2f", value=(cur or {}).get("charges"),
-                                 help="Profit shown is before income tax.")
-        notes_in = st.text_area("Notes", value=(cur or {}).get("notes") or "", height=70)
-        saved = st.form_submit_button("💾 Save entry", type="primary", disabled=blocked)
-    if saved:
-        nm = (name_in or "").strip()
-        if not nm:
-            st.error("Give the IPO a name first.")
-        else:
-            row_ = {**(cur or {}), "name": nm, "applied_on": applied_in.isoformat(), "board": (cur or {}).get("board") or (pre or {}).get("board") or "Mainboard",
-                    "lots_applied": int(lots_in), "issue_price": ip_in, "lot_size": None if lot_in is None else int(lot_in), "predicted_gain_pct": pred_in,
-                    "shares_allotted": None if allot_in is None else int(allot_in), "listing_price": list_in, "sell_price": sell_in, "charges": chg_in, "notes": notes_in}
-            store.save_my_ipo(row_)
-            gain = ledger.derive(row_)["listing_gain_pct"]
-            if gain is not None and store.get_snapshot(nm):  # feeds the Track record (score vs GMP) without erasing later returns
-                old = store.get_outcome(nm) or {}
-                store.save_outcome(nm, listing_gain_pct=gain, ret_30d=old.get("ret_30d"), ret_180d=old.get("ret_180d"), applied=True, notes=old.get("notes") or "from My IPOs")
-            ss.my_msg = f"Saved {nm}." + (" Also added to the Track record." if gain is not None and store.get_snapshot(nm) else "")
-            ss.pop("my_prefill", None)
-            st.rerun()
-    if cur:
-        dc1, dc2 = st.columns([1, 3])
-        sure = dc2.checkbox("Yes, delete this entry", key=f"my_del_ok_{choice}")
-        if dc1.button("🗑 Delete", disabled=not sure):
-            store.delete_my_ipo(choice)
-            ss.my_msg = f"Deleted {choice}."
-            st.rerun()
+        st.info("Nothing here yet. Press “📌 I applied to this IPO” under a verdict in Quick check, add one with the **＋** row above, or look one up by name below.")
 
 # ============================== Backtest
 with t_bt:

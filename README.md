@@ -37,8 +37,8 @@ rules, say how confident it is, and, importantly, **measure it against GMP over 
 - **📡 IPO Radar.** Open, upcoming and awaiting-listing IPOs in separate **Mainboard** and **SME** tabs with live QIB / NII /
   Retail subscription, anchor quality and broker reviews.
 - **🔎 Name search** over ~3,400 IPOs on Chittorgarh. Links from other sites are never opened, only the name in them is read.
-- **💼 My IPOs**: a personal ledger (mainboard only) of IPOs you applied to on the app's verdict: predicted vs actual listing gain,
-  allotment, and net profit, with charts and CSV export.
+- **💼 My IPOs**: a fully editable personal ledger (mainboard only) of IPOs you applied to: edit, add, rename or delete entries in the table, record partial sales,
+  fill prices from the IPO's public page in one click; predicted vs actual listing gain, allotment, and net profit, with charts and CSV export.
 - **🧪 Backtest**: upload a CSV of past IPOs that you supply and test the scorer against what really happened: rank correlation with a
   confidence interval, comparison with simple baselines (QIB alone, GMP), the newest IPOs held out, and optional weight suggestions that
   are only called justified if they hold up on those held-out IPOs. It can also fit a **GMP-anchored forecast of the listing gain in %** (with a range that widens for large GMPs) and
