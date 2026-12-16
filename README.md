@@ -5,7 +5,7 @@ collects the public data, scores the issue on dozens of factors, lists what is *
 words, and ends with a one-line verdict such as *"APPLY: for listing gains and for holding"* or *"SKIP: no clear edge"*.
 Everything runs **locally** on your machine.
 
-[![CI](https://github.com/Karthik-227/ipo-scorer/actions/workflows/ci.yml/badge.svg)](https://github.com/Karthik-227/ipo-scorer/actions/workflows/ci.yml)
+[![CI](https://github.com/Karthik-227/ipo_scorer/actions/workflows/ci.yml/badge.svg)](https://github.com/Karthik-227/ipo_scorer/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -68,8 +68,8 @@ APPLY: good to hold long term; listing gain not confirmed yet
 Python 3.10+ is required.
 
 ```bash
-git clone https://github.com/Karthik-227/ipo-scorer.git
-cd ipo-scorer
+git clone https://github.com/Karthik-227/ipo_scorer.git
+cd ipo_scorer
 python -m venv .venv && source .venv/bin/activate     # Windows: .venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 python -m streamlit run app.py
