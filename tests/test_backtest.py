@@ -301,3 +301,131 @@ def test_model_records_gmp_bias_and_flags_a_missing_gmp():
     without = bt.predict_gain(m, {"total_x": 30.0}, 60.0)
     assert with_gmp["needs_gmp"] and not with_gmp["gmp_missing"] and without["gmp_missing"]
     assert with_gmp["point"] < 20.0 + 1  # the forecast allows for GMP overstating the gain
+
+
+# ================================================================== inputs are capped to the range the model learned from
+def test_extreme_inputs_are_capped_and_reported_instead_of_extrapolated():
+    m = bt.fit_gain_model(scored(220, noise=6))
+    assert "log_size" in m["features"] and set(m["lo"]) == set(m["features"])
+    base = {"qib_x": 20.0, "nii_x": 15.0, "retail_x": 5.0, "issue_size_cr": 800.0, "nifty_30d_return": 1.0}
+    typical = bt.predict_gain(m, base, 60.0)
+    giant = bt.predict_gain(m, {**base, "issue_size_cr": 5_000_000.0}, 60.0)  # an absurdly large issue
+    at_cap = bt.predict_gain(m, {**base, "issue_size_cr": float(np.expm1(m["hi"]["log_size"]))}, 60.0)
+    assert giant["point"] == pytest.approx(at_cap["point"])  # beyond the cap changes nothing: no wild extrapolation
+    assert "issue size" in giant["capped"] and not typical["capped"]
+    wild = bt.predict_gain(m, {**base, "qib_x": 1e9}, 60.0)
+    assert "QIB subscription" in wild["capped"] and abs(wild["point"]) < 1000
+
+
+def test_models_saved_before_capping_still_work_uncapped():
+    m = bt.fit_gain_model(scored(160, noise=6))
+    old = {k: v for k, v in m.items() if k not in ("lo", "hi")}
+    p = bt.predict_gain(old, {"qib_x": 30.0, "issue_size_cr": 500.0}, 60.0)
+    assert p["capped"] == [] and p["low"] < p["point"] < p["high"]
+
+
+def test_accuracy_is_still_measured_out_of_fold_with_the_cap_applied():
+    df = scored(220, noise=6)
+    feats = bt.forecast_features(df)[["log_qib", "log_size"]].dropna()
+    c = bt._fit_core(feats, df.loc[feats.index, "listing_gain_pct"], 10.0)
+    assert c["lo"]["log_size"] < c["hi"]["log_size"]  # the size column really is mapped and capped
+    m = bt.fit_gain_model(df)
+    assert "log_size" in m["features"] and m["oof"]["n"] == 220 and m["oof"]["mae"] < m["baseline_mean"]["mae"]
+
+
+def test_common_issue_size_headers_are_recognised():
+    for h in ("Issue Size (Rs Cr)", "Issue Size (₹ Cr)", "Issue Size Cr", "Total Issue Amount"):
+        assert bt.detect_mapping(["Company", h]).get("issue_size_cr") == h, h
+
+
+def test_gmp_credit_and_the_held_out_report_still_work():
+    df = scored(200, noise=6)
+    df["gmp_pct"] = df["listing_gain_pct"] * 0.8 + np.random.default_rng(4).normal(0, 4, len(df))
+    m = bt.fit_gain_model(df)
+    p = bt.predict_gain(m, {"gmp_pct": 20.0, "qib_x": 30.0}, 60.0)
+    assert 0 < p["gmp_credit"] < 2
+    assert bt.forecast_report(df)["model"]["n"] > 0
+
+
+# ================================================================== GMP-anchored model (the headline forecast)
+def gmp_frame(n=240, seed=8, slope=0.9, offset=-4.0, hetero=True):
+    """Made-up IPOs whose gain really is offset + slope*GMP + noise, with noise that grows with the GMP (as in real data)."""
+    rng = np.random.default_rng(seed)
+    gmp = np.abs(rng.lognormal(2.3, 1.0, n)) - 2
+    noise = rng.normal(0, 1, n) * ((2 + 0.18 * np.abs(gmp)) if hetero else 5.0)
+    df = pd.DataFrame({"listing_gain_pct": offset + slope * gmp + noise, "gmp_pct": gmp, "total_x": np.exp(rng.normal(2.6, 1.3, n)),
+                       "listing_date": pd.date_range("2024-01-01", periods=n, freq="4D")})
+    return df
+
+
+def test_gmp_model_recovers_the_planted_correction_and_beats_the_baselines():
+    m = bt.fit_gmp_model(gmp_frame())
+    a, b = m["coef"][0], m["coef"][1]
+    assert 0.75 < b < 1.05 and -8 < a < 0
+    assert m["oof"]["mae"] < m["baseline_median"]["mae"] * 0.6
+    assert m["oof"]["n"] == m["baseline_gmp"]["n"] == m["n_train"] == 240
+    assert m["gmp_bias"]["mean_overstatement_pts"] > 0  # the planted GMP overstates by about 4 points at zero
+
+
+def test_ranges_widen_with_the_size_of_the_gmp():
+    m = bt.fit_gmp_model(gmp_frame(n=400))
+    width = {k: v["p90"] - v["p10"] for k, v in m["resid"].items()}
+    assert width["30%+"] > width["under 5%"] * 2, width
+
+
+def test_prediction_uses_the_gmp_path_when_gmp_is_given_and_the_fallback_otherwise():
+    df = gmp_frame(n=240)
+    full = scored(200, noise=6)  # a frame without GMP, to build the ridge fallback
+    ridge = bt.fit_gain_model(full)
+    ridge["gmp_model"] = bt.fit_gmp_model(df)
+    with_g = bt.predict_gain(ridge, {"gmp_pct": 12.0, "total_x": 8.0}, 60.0)
+    without = bt.predict_gain(ridge, {"qib_x": 8.0, "total_x": 8.0}, 60.0)
+    assert with_g["path"] == "gmp" and without["path"] == "ridge"
+    assert with_g["low"] < with_g["point"] < with_g["high"] and with_g["range_bucket"] == "5-15%"
+    assert with_g["gmp_credit"] == pytest.approx(ridge["gmp_model"]["coef"][1])
+    small, big = bt.predict_gain(ridge, {"gmp_pct": 2.0}, None), bt.predict_gain(ridge, {"gmp_pct": 40.0}, None)
+    assert (big["high"] - big["low"]) > (small["high"] - small["low"])  # a bigger GMP gets a wider range
+    assert bt.predict_gain(ridge, {"gmp_pct": 60.0, "total_x": 8.0}, None)["point"] > bt.predict_gain(ridge, {"gmp_pct": 20.0, "total_x": 8.0}, None)["point"]
+
+
+def test_extreme_gmp_and_subscription_are_capped_not_extrapolated():
+    m = {"gmp_model": bt.fit_gmp_model(gmp_frame())}
+    wild = bt.predict_gain(m, {"gmp_pct": 5000.0, "total_x": 1e9}, None)
+    edge = bt.predict_gain(m, {"gmp_pct": m["gmp_model"]["hi_g"], "total_x": float(np.expm1(m["gmp_model"]["hi_t"]))}, None)
+    assert wild["point"] == pytest.approx(edge["point"]) and set(wild["capped"]) == {"GMP", "total subscription"}
+
+
+def test_missing_total_subscription_is_reported_and_handled():
+    m = {"gmp_model": bt.fit_gmp_model(gmp_frame())}
+    p = bt.predict_gain(m, {"gmp_pct": 10.0}, None)
+    assert p["missing"] == ["total subscription"] and not p["uses_subscription"] and p["low"] < p["point"] < p["high"]
+
+
+def test_models_are_refused_without_enough_gmp_data_and_fit_models_degrades_gracefully():
+    with pytest.raises(ValueError, match="no GMP"):
+        bt.fit_gmp_model(scored(120, noise=6))
+    with pytest.raises(ValueError, match="at least"):
+        bt.fit_gmp_model(gmp_frame(n=20))
+    only_ridge = bt.fit_models(scored(160, noise=6))
+    assert "gmp_model" not in only_ridge and only_ridge["features"]
+    both = scored(200, noise=6)
+    both["gmp_pct"] = both["listing_gain_pct"] + 4 + np.random.default_rng(6).normal(0, 4, len(both))
+    assert "gmp_model" in bt.fit_models(both)
+
+
+def test_gmp_model_is_in_the_held_out_report_and_survives_a_save_roundtrip(tmp_path):
+    df = scored(240, noise=6)
+    df["gmp_pct"] = df["listing_gain_pct"] + 4 + np.random.default_rng(9).normal(0, 5, len(df))
+    rep = bt.forecast_report(df)
+    assert rep["gmp_model"]["model"]["n"] >= 10 and rep["gmp_model"]["gmp_raw"]["n"] == rep["gmp_model"]["model"]["n"]
+    path = tmp_path / "m.json"
+    bt.save_model(bt.fit_models(df), path)
+    back = bt.load_model(path)
+    assert bt.predict_gain(back, {"gmp_pct": 15.0, "total_x": 5.0}, None)["path"] == "gmp"
+
+
+def test_the_gmp_model_uses_no_listing_day_information():
+    m = bt.fit_gmp_model(gmp_frame())
+    p0 = bt.predict_gain({"gmp_model": m}, {"gmp_pct": 10.0, "total_x": 5.0}, None)["point"]
+    p1 = bt.predict_gain({"gmp_model": m}, {"gmp_pct": 10.0, "total_x": 5.0, "listing_gain_pct": 999.0, "listing_price": 1.0}, None)["point"]
+    assert p0 == pytest.approx(p1)

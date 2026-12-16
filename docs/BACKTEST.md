@@ -4,7 +4,7 @@ The *Backtest* tab (and `scripts/backtest.py`) test the scorer against what actu
 as a CSV; **nothing is fetched from the internet**.
 
 > **Status.** The harness is tested on synthetic data. The tables in this document come from made-up data to show the output format, **except**
-> the section "A first real-data run" below (124 IPOs, with caveats). Treat both as illustrations, not proof.
+> the section "A real-data run" below (201 IPOs, with caveats). Treat both as illustrations, not proof.
 
 ## What you need
 
@@ -62,14 +62,19 @@ Options: `--include-sme` (default is mainboard only), `--train-frac 0.6`, `--tun
 
 ## Forecasting the listing gain in % (and the ±3-point question)
 
-A score is not a percentage. Once you have a CSV with at least **40** IPOs, the tab (or `--fit-model`) can fit a **forecast of the listing
-gain in %**, shown in Quick check as a point estimate, an 80% range, and the model's own track record.
+Given a CSV with at least **40** IPOs that have a GMP, the tab (or `--fit-model`) fits two models and saves them together:
 
-- **How it works.** A plain ridge regression on a few robust inputs: log subscription (QIB, NII, retail), GMP, the listing-view score, the
-  Nifty's 30-day trend and issue size. An input that is missing for an IPO counts as "average" and is reported as such. The range comes
-  from the model's errors on IPOs it had **not** seen (out-of-fold), so the stated accuracy is not flattered by the fit.
-- **It is only as good as your file.** It needs final subscription and ideally GMP as they stood before listing. A model fitted on
-  the template or on synthetic rows is meaningless: delete `data/gain_model.json` to remove a model.
+- **GMP-anchored model: used whenever a GMP is entered.** `gain ≈ a + b × GMP + c × ln(total subscription)`, by least squares, with GMP and subscription capped to the range seen in
+  the data. The 80% range comes from out-of-fold errors measured **separately for each GMP size** (under 5%, 5-15%, 15-30%, 30%+), because misses grow with the GMP.
+- **Pooled ridge model: fallback, used only when no GMP is entered.** A regularised regression on subscription, the score, the Nifty trend and (when present) issue size. It is much less reliable,
+  and the app says so.
+
+**Why this design.** An earlier version used the pooled model for everything. With 124 IPOs it looked slightly better than the raw GMP; once a much hotter year (2024) was added it was *worse* (typical
+miss 12.3 vs 10.8), because it carried the **average gain level** from one market regime to the next. What stayed stable across years was how much GMP *overstates* the gain (about 5 points), so the
+headline model corrects GMP instead. The reasoning, and how it was tested, is in [HOW_IT_WORKS.md](HOW_IT_WORKS.md).
+
+- **Accuracy is always measured out of fold** (contiguous, time-ordered folds, plus a held-out newest period), against two baselines on the same rows: the raw GMP and "predict the median gain".
+- **A model fitted on the template or on synthetic rows is meaningless.** Delete `data/gain_model.json` to remove a model.
 - **Before bidding closes** the forecast has little to go on, and the app says so.
 
 **Can it be within ±3 points?** The report measures this directly (the share of IPOs forecast within ±3, ±5 and ±10 points, against
@@ -115,38 +120,41 @@ Suggested weights held up on the held-out IPOs and are reasonable to try.
 | Highest | 64-95       | 37 | 9.33      | 78.4         |
 ```
 
-## A first real-data run (124 IPOs; modest, with caveats)
+## A real-data run (201 IPOs; with caveats)
 
-**Data.** 124 mainboard IPOs: 90 that listed in 2025 plus 34 that listed between 25 Sep and 15 Dec 2026. The 2025 names, issue prices and final-day
-GMP came from a spreadsheet the project owner supplied (95 equity IPOs; 90 could be matched to Chittorgarh's own page by listing date and issue price,
-5 could not). Listing prices, issue size and total subscription were read from each IPO's public page. Target: NSE listing-day **open** versus issue
-price. GMP is present for 104 of the 124.
+**Data.** 201 mainboard IPOs: 77 that listed in 2024, 90 in 2025 and 34 between 25 Sep and 15 Dec 2026. The 2024 and 2025 names, issue prices and final-day GMP came from two spreadsheets the
+project owner supplied (91 and 95 equity IPOs; 77 and 90 could be matched to Chittorgarh's own pages, 14 and 5 could not). Listing prices, issue size and total subscription were read from each IPO's
+public page. Target: NSE listing-day **open** versus issue price. GMP is present for 181. Every match was verified: 2025 pages by listing date and issue price; 2024 pages carry no listing date, so
+they were verified by issue price, the spreadsheet's listing open equalling the page's NSE or BSE open, and the anchor-bid date falling 3-16 days before listing.
 
 | result | value |
 |---|---|
-| Listing gains | mean +9.6%, median +5.4%, standard deviation 17.2 points, range −39.6% to +65.7%; 71% gained |
-| Scorer's listing score vs gain (rank correlation) | **+0.14, 95% interval −0.05 to +0.31: no reliable evidence** |
-| Total subscription alone (n=124) | +0.64 |
+| Listing gains | mean +16.8%, median +8.4%, standard deviation 28.8 points, range −39.6% to +181.5%; 74% gained. **By year, the mean was +28.6% (2024), +8.9% (2025), +11.5% (2026)** |
+| Scorer's listing score vs gain (rank correlation) | **+0.17, 95% interval +0.02 to +0.30**: weakly positive, only barely distinguishable from zero |
+| Total subscription alone (n=201) | +0.68 |
 | QIB subscription alone (n=13) | +0.50 |
-| **GMP alone (n=104)** | **+0.80** |
-| GMP used directly as the forecast (n=104) | typical miss 8.2 points; within ±3: 31%, ±5: 47%, ±10: 71%. It overstated the real gain by +4.7 points on average |
-| % forecast model, out of fold (n=124) | typical miss 7.9; within ±3: 38%, ±5: 52%, ±10: 73% |
-| "Predict the average gain" | typical miss 12.3; within ±3: 17% |
-| Held out: fit on the oldest 74, test on the newest 50 | model typical miss 8.5; within ±3: 34%, ±5: 42%, ±10: 74% |
+| **GMP alone (n=181)** | **+0.83** |
+| Raw GMP used as the forecast (n=181) | typical miss 10.8 (median 7.4); within ±3: 25%, ±5: 39%, ±10: 61%. It overstated the real gain by +4.9 points on average (+5.1 in 2024, +5.0 in 2025, +2.8 in 2026) |
+| **GMP-anchored forecast, out of fold (n=181)** | typical miss 10.0 (median 6.0); within ±3: 26%, ±5: 42%, ±10: 66% |
+| "Predict the median gain" | typical miss 18.8; within ±3: 14% |
+| **Held out: fit on the oldest, test on the newest 61 with a GMP** | forecast: miss 7.6, within ±3 38%, ±5 54%, ±10 79%. Raw GMP: 7.9, 33%, 51%, 72%. Median: 14.0 |
+| Pooled fallback (no GMP needed) | out of fold: miss 12.3, within ±3 17%; held out: miss 10.7, within ±3 25% |
+| How misses grow with GMP (typical &#124;GMP − actual&#124;) | 6.2 (GMP under 5%, n=53), 7.5 (5-15%, n=41), 8.6 (15-30%, n=39), **20.6 (30%+, n=48)** |
 
-**What it suggests (tentatively).** Demand and GMP carry nearly all the signal. The scorer's other factors added nothing detectable here, and for most of
-these IPOs the scorer was missing its main input (QIB/NII/retail breakdowns are paywalled for older IPOs). The fitted forecast is only slightly better than GMP
-used directly (typical miss 7.9 vs 8.2), a difference that is small relative to the noise at this sample size and was not shown to be reliable. A fixed ±3-point
-accuracy is not reachable for most IPOs: even with GMP it is hit about a third of the time.
+**What it suggests (tentatively).**
+- **GMP is the signal.** Rank correlation with the gain is +0.83, and the scorer's other factors add little.
+- **The forecast improves on raw GMP only slightly** (about 0.3 to 0.8 points of typical miss). That difference is small relative to the noise and was not shown to be reliable. What the model adds is a correction for GMP's stable
+  overstatement, **ranges that widen for large GMPs**, and an honest track record.
+- **More data overturned an earlier conclusion.** At 124 IPOs the pooled model looked marginally better than raw GMP; with 2024 added it was clearly worse. Conclusions drawn from small samples can reverse.
+- **A fixed ±3-point accuracy is not reachable for most IPOs**: even the best forecast hits it about a quarter to a third of the time, and large-GMP IPOs miss by far more.
 
 **What limits the trust you can put in it.**
-- The GMP column is from an unverified compilation (every row is labelled "Verified GMP", which cannot be checked), and GMP is unofficial by nature.
-- Its listing prices were checked and are right (89 of 90 matched the page's NSE open, the rest the BSE open), but its total-subscription figures differ from
-  Chittorgarh's (only 3 of 90 within 5%), probably because they are defined differently. The project uses the page's figure throughout, for consistency.
-- Coverage is uneven: March and April 2025 are absent from the supplied list, and January to September 2026 is mostly absent. If a list left IPOs out for
-  reasons related to how they performed, the results are biased and nothing here can detect that.
-- Three IPOs at about +65% and several large losses dominate the spread (heavy tails).
-- 5 names from the supplied list could not be matched and were left out.
+- The GMP columns are from unverified compilations (the notes call every row "verified", which cannot be checked), and GMP is unofficial by nature.
+- The spreadsheets' listing prices are right (the 2024 file matched the NSE open for 77 of 77, the 2025 file for 89 of 90, the rest the BSE open), but their total-subscription figures differ from Chittorgarh's (only 3 of 77 and 3 of 90 within 5%),
+  probably a definitions difference. The project uses the page's figure throughout.
+- Regimes differ sharply (2024 was far hotter than 2025), and the 2026 data covers only 25 Sep to 15 Dec with GMP for just 14 of 34. A model fitted on one regime can fail in the next.
+- If a supplied list left IPOs out for reasons related to how they performed, results are biased, and nothing here can detect that. 19 names from the lists could not be matched and were left out.
+- Heavy tails (one IPO gained +181%) dominate averages and are why medians are shown beside means.
 
 ## Limits you must keep in mind
 

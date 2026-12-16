@@ -43,7 +43,7 @@ ALIASES: dict[str, list[str]] = {
     "retail_x": ["retail", "retailx", "rii", "retailsubscription", "retailindividual", "individualinvestors", "riisubscription"],
     "total_x": ["total", "totalx", "overall", "totalsubscription", "overallsubscription", "totalsubscribed"],
     "anchor_marquee_share": ["anchormarqueeshare", "marqueeanchorshare", "anchormarquee", "marqueeshare"],
-    "issue_size_cr": ["issuesize", "issuesizecr", "issueamount", "totalissueamount", "issuesizercr", "issuesizecrore"],
+    "issue_size_cr": ["issuesize", "issuesizecr", "issueamount", "totalissueamount", "issuesizercr", "issuesizerscr", "issuesizeinrcr", "issuesizecrore", "issueamountrscr"],
     "fresh_issue_cr": ["freshissue", "freshcapital", "freshissuecr", "freshissuesize"],
     "ofs_cr": ["ofs", "offerforsale", "ofscr", "ofssize"],
     "ipo_pe": ["ipope", "pe", "peratio", "issuepe", "pepostissue", "priceearnings"],
@@ -417,6 +417,12 @@ def interpret(res: dict) -> list[str]:
         g = fc.get("gmp")
         if g and g["n"]:
             out.append(f"Using the grey-market premium itself as the forecast (n={g['n']}): typical miss {g['mae']:.1f} points; within ±3 {g['within3']:.0f}%.")
+        gmf = fc.get("gmp_model")
+        if gmf:
+            a, g, md = gmf["model"], gmf["gmp_raw"], gmf["median"]
+            out.append(f"GMP-anchored forecast (a straight-line correction of the GMP plus total subscription; fitted on the older IPOs, tested on the newest {gmf['test_n']} that have a GMP): "
+                       f"typical miss {a['mae']:.1f}, within ±3 {a['within3']:.0f}%, ±5 {a['within5']:.0f}%, ±10 {a['within10']:.0f}%. The raw GMP on the same IPOs: typical miss {g['mae']:.1f}, "
+                       f"within ±3 {g['within3']:.0f}%. Predicting the median gain: {md['mae']:.1f}.")
         out.append("Whether a ±3-point target is reachable depends on how widely listing gains scatter around what is knowable beforehand "
                    f"(here the gains vary with a standard deviation of {fc['spread_sd']:.1f} points). Compare the 'within ±3' figures above with that spread.")
     out.append("Caveats: listing-day gain is not the same as profit (allotment is uncertain and fees apply); GMP and buzz are usually missing from "
@@ -447,7 +453,13 @@ def to_markdown(res: dict, rep: LoadReport | None = None) -> str:
     fc = res.get("forecast")
     if fc:
         rows = [("Forecast model", fc["model"]), ("Predict the average gain", fc["mean_only"])] + ([("GMP as the forecast", fc["gmp"])] if fc.get("gmp") else [])
-        L += [f"\n## Forecast of the listing gain in % (trained on the oldest {fc['train_n']}, tested on the newest {fc['test_n']})\n",
+        gmf = fc.get("gmp_model")
+        if gmf:
+            rows2 = [("GMP-anchored forecast", gmf["model"]), ("Raw GMP", gmf["gmp_raw"]), ("Predict the median gain", gmf["median"])]
+            L += [f"\n## GMP-anchored forecast (older IPOs train, the newest {gmf['test_n']} that have a GMP test)\n",
+                  "| method | n | typical miss (pts) | within ±3 | within ±5 | within ±10 |\n|---|---|---|---|---|---|\n"
+                  + "".join(f"| {n} | {a['n']} | {a['mae']:.1f} | {a['within3']:.0f}% | {a['within5']:.0f}% | {a['within10']:.0f}% |\n" for n, a in rows2)]
+        L += [f"\n## Pooled fallback forecast (no GMP needed) (trained on the oldest {fc['train_n']}, tested on the newest {fc['test_n']})\n",
               "| method | n | typical miss (pts) | within ±3 | within ±5 | within ±10 |\n|---|---|---|---|---|---|\n"
               + "".join(f"| {n} | {a['n']} | {a['mae']:.1f} | {a['within3']:.0f}% | {a['within5']:.0f}% | {a['within10']:.0f}% |\n" for n, a in rows)]
     if "tuning" in res:
@@ -470,6 +482,9 @@ from .config import DATA_DIR  # noqa: E402
 MODEL_PATH = DATA_DIR / "gain_model.json"
 FORECAST_FEATURES = ["log_total", "log_qib", "log_nii", "log_retail", "gmp_pct", "score_raw", "nifty_30d_return", "log_size"]
 MIN_ROWS_TO_FIT = 40
+CLIP_Q = 0.05  # inputs are capped to the 5th-95th percentile seen in training: the model never extrapolates to sizes/values it has not seen
+FEATURE_LABELS = {"log_total": "total subscription", "log_qib": "QIB subscription", "log_nii": "NII subscription", "log_retail": "retail subscription",
+                  "gmp_pct": "GMP", "score_raw": "the score", "nifty_30d_return": "the Nifty trend", "log_size": "issue size"}
 BANDS = (3, 5, 10)  # "within ±N percentage points"
 
 
@@ -499,18 +514,29 @@ def accuracy(pred: pd.Series, actual: pd.Series) -> dict:
     return {"n": int(m.sum()), "mae": float(e.mean()), "median_ae": float(e.median()), **{f"within{b}": float((e <= b).mean() * 100) for b in BANDS}}
 
 
-def _fit_core(X: pd.DataFrame, y: pd.Series, ridge: float) -> dict:
+def _fit_core(X: pd.DataFrame, y: pd.Series, ridge: float, clip_q: float | None = CLIP_Q) -> dict:
+    lo = hi = None
+    if clip_q:  # winsorise: cap each input to the range the training IPOs actually cover
+        lo, hi = X.quantile(clip_q), X.quantile(1 - clip_q)
+        X = X.clip(lower=lo, upper=hi, axis=1)
     mu, sd = X.mean(), X.std(ddof=0).replace(0, 1.0)
     Z = ((X - mu) / sd).fillna(0.0).to_numpy()
     yb = float(y.mean())
     beta = np.linalg.solve(Z.T @ Z + ridge * np.eye(Z.shape[1]), Z.T @ (y.to_numpy() - yb)) if Z.shape[1] else np.zeros(0)
-    return {"mu": {c: float(mu[c]) for c in X.columns}, "sd": {c: float(sd[c]) for c in X.columns}, "beta": [float(b) for b in beta], "intercept": yb,
-            "cols": list(X.columns)}
+    out = {"mu": {c: float(mu[c]) for c in X.columns}, "sd": {c: float(sd[c]) for c in X.columns}, "beta": [float(b) for b in beta], "intercept": yb,
+           "cols": list(X.columns)}
+    if lo is not None:
+        out["lo"], out["hi"] = {c: float(lo[c]) for c in X.columns}, {c: float(hi[c]) for c in X.columns}
+    return out
 
 
 def _predict_core(m: dict, X: pd.DataFrame) -> pd.Series:
     if not m["cols"]:
         return pd.Series(m["intercept"], index=X.index)
+    if m.get("lo"):
+        X = X.copy()
+        for c in m["cols"]:
+            X[c] = X[c].clip(lower=m["lo"][c], upper=m["hi"][c])
     Z = pd.DataFrame({c: (X[c] - m["mu"][c]) / m["sd"][c] for c in m["cols"]}).fillna(0.0)  # a missing input counts as "average"
     return pd.Series(m["intercept"] + Z.to_numpy() @ np.array(m["beta"]), index=X.index)
 
@@ -552,15 +578,114 @@ def fit_gain_model(df: pd.DataFrame, ridge: float = 10.0, min_presence: float = 
 def predict_gain(model: dict, fields: dict, score_raw: float | None = None) -> dict:
     """Expected listing gain for one IPO. `fields` uses the scorer's field names (qib_x, gmp_pct, ...).
     Returns point, an 80% range (from the model's out-of-fold errors), what was missing, and the model's own track record."""
+    gm = model.get("gmp_model")
+    g_in = fields.get("gmp_pct")
+    if gm and isinstance(g_in, (int, float)) and not isinstance(g_in, bool) and g_in == g_in:
+        t_in = fields.get("total_x")
+        t_ok = isinstance(t_in, (int, float)) and not isinstance(t_in, bool) and t_in == t_in
+        row = pd.DataFrame([{"gmp_pct": float(g_in), "total_x": float(t_in) if t_ok else np.nan}])
+        point = float(_gmp_predict_rows(gm, row)[0])
+        r = gm["resid"][_gmp_bucket(float(g_in))]
+        capped = []
+        if not (gm["lo_g"] <= g_in <= gm["hi_g"]):
+            capped.append("GMP")
+        if gm["use_total"] and t_ok and not (gm["lo_t"] <= float(np.log1p(max(t_in, 0))) <= gm["hi_t"]):
+            capped.append("total subscription")
+        return {"point": point, "low": point + r["p10"], "high": point + r["p90"], "missing": [] if (t_ok or not gm["use_total"]) else ["total subscription"],
+                "n_train": gm["n_train"], "uses_subscription": bool(gm["use_total"] and t_ok), "accuracy": gm["oof"], "baseline_mean": gm["baseline_median"],
+                "baseline_gmp": gm["baseline_gmp"], "gmp_bias": gm["gmp_bias"], "needs_gmp": True, "gmp_missing": False, "capped": capped,
+                "gmp_credit": gm["coef"][1], "path": "gmp", "range_bucket": _gmp_bucket(float(g_in))}
     row = pd.DataFrame([{**{k: v for k, v in fields.items() if isinstance(v, (int, float)) and not isinstance(v, bool)}, "score_raw": score_raw}])
     X = forecast_features(row)[model["features"]]
     sub = {"log_total", "log_qib", "log_nii", "log_retail"} & set(model["features"])
     missing = [c for c in model["features"] if pd.isna(X.iloc[0][c])]
-    point = float(_predict_core({"mu": model["mu"], "sd": model["sd"], "beta": model["beta"], "intercept": model["intercept"], "cols": model["features"]}, X).iloc[0])
+    core = {k: model[k] for k in ("mu", "sd", "beta", "intercept", "lo", "hi") if k in model} | {"cols": model["features"]}
+    point = float(_predict_core(core, X).iloc[0])
+    capped = [FEATURE_LABELS.get(c, c) for c in model["features"] if c not in missing and "lo" in model
+              and not (model["lo"][c] <= float(X.iloc[0][c]) <= model["hi"][c])]  # inputs outside what the model learned from
+    gmp_credit = model["beta"][model["features"].index("gmp_pct")] / model["sd"]["gmp_pct"] if "gmp_pct" in model["features"] else None  # points of forecast per point of GMP
     q = model["resid_q"]
     return {"point": point, "low": point + q["p10"], "high": point + q["p90"], "missing": missing, "n_train": model["n_train"],
             "uses_subscription": bool(sub - set(missing)), "accuracy": model["oof"], "baseline_mean": model["baseline_mean"], "baseline_gmp": model.get("baseline_gmp"),
-            "gmp_bias": model.get("gmp_bias"), "needs_gmp": "gmp_pct" in model["features"], "gmp_missing": "gmp_pct" in missing}
+            "gmp_bias": model.get("gmp_bias"), "needs_gmp": "gmp_pct" in model["features"], "gmp_missing": "gmp_pct" in missing,
+            "capped": capped, "gmp_credit": gmp_credit, "path": "ridge"}
+
+
+# ---------------------------------------------------------------------------------------------- GMP-anchored forecast (the headline model)
+# Out-of-sample tests on 3 years of IPOs showed that, once the grey-market premium is known, nothing else adds much, and that a pooled model carrying the
+# average gain level from one market regime to the next did WORSE than the raw GMP. What was stable across regimes is how much GMP overstates the gain
+# (about 5 points every year). So the headline model corrects GMP (a straight line) and nudges it for total subscription; its range widens with the size of
+# the GMP, because misses grow with it. The pooled ridge model is kept only as a labelled fallback for when no GMP is available.
+GMP_BUCKETS = ((-1e9, 5.0, "under 5%"), (5.0, 15.0, "5-15%"), (15.0, 30.0, "15-30%"), (30.0, 1e9, "30%+"))
+
+
+def _gmp_bucket(g: float) -> str:
+    return next(lab for lo, hi, lab in GMP_BUCKETS if lo <= g < hi)
+
+
+def _gmp_rows(d: pd.DataFrame, m: dict) -> np.ndarray:
+    g = d["gmp_pct"].astype(float).clip(lower=m["lo_g"], upper=m["hi_g"]).to_numpy()
+    cols = [np.ones(len(d)), g]
+    if m["use_total"]:
+        t = _col(d, "total_x").fillna(m["median_total"]).clip(lower=0).to_numpy()
+        cols.append(np.log1p(t).clip(m["lo_t"], m["hi_t"]))
+    return np.column_stack(cols)
+
+
+def _fit_gmp_core(d: pd.DataFrame) -> dict:
+    use_total = "total_x" in d and d["total_x"].notna().mean() >= 0.7
+    m = {"use_total": bool(use_total), "lo_g": float(d["gmp_pct"].quantile(0.01)), "hi_g": float(d["gmp_pct"].quantile(0.99)),
+         "median_total": float(d["total_x"].median()) if use_total else None}
+    if use_total:
+        lt = np.log1p(d["total_x"].dropna().clip(lower=0))
+        m["lo_t"], m["hi_t"] = float(lt.quantile(0.05)), float(lt.quantile(0.95))
+    m["coef"] = [float(c) for c in np.linalg.lstsq(_gmp_rows(d, m), d["listing_gain_pct"].to_numpy(), rcond=None)[0]]
+    return m
+
+
+def _gmp_predict_rows(m: dict, d: pd.DataFrame) -> np.ndarray:
+    return _gmp_rows(d, m) @ np.array(m["coef"])
+
+
+def fit_gmp_model(df: pd.DataFrame, folds: int = 5) -> dict:
+    """gain ~ a + b*GMP (+ c*ln total subscription), least squares on IPOs that have a GMP. Accuracy is measured out of fold (contiguous, time-ordered folds) and
+    against two baselines on the same rows: the raw GMP and 'predict the median gain'. The range comes from out-of-fold errors, separately for each GMP size."""
+    if "gmp_pct" not in df:
+        raise ValueError("This data has no GMP column, so a GMP-anchored forecast cannot be fitted.")
+    d = df[df["gmp_pct"].notna() & df["listing_gain_pct"].notna()].reset_index(drop=True)
+    if len(d) < MIN_ROWS_TO_FIT:
+        raise ValueError(f"Need at least {MIN_ROWS_TO_FIT} IPOs that have both a GMP and a known listing gain (have {len(d)}).")
+    y, n = d["listing_gain_pct"], len(d)
+    full = _fit_gmp_core(d)
+    edges = np.linspace(0, n, folds + 1).astype(int)
+    oof, med = pd.Series(np.nan, index=d.index), pd.Series(np.nan, index=d.index)
+    for k in range(folds):
+        te = np.zeros(n, bool)
+        te[edges[k]:edges[k + 1]] = True
+        mk = _fit_gmp_core(d[~te])
+        oof[te] = _gmp_predict_rows(mk, d[te])
+        med[te] = float(y[~te].median())
+    resid = y - oof
+    buckets = {}
+    pooled = {"p10": float(np.percentile(resid, 10)), "p90": float(np.percentile(resid, 90)), "n": int(len(resid))}
+    for lo, hi, lab in GMP_BUCKETS:
+        r = resid[(d["gmp_pct"] >= lo) & (d["gmp_pct"] < hi)]
+        buckets[lab] = {"p10": float(np.percentile(r, 10)), "p90": float(np.percentile(r, 90)), "n": int(len(r))} if len(r) >= 12 else pooled
+    full.update({"kind": "gmp", "n_train": int(n), "resid": buckets, "resid_all": pooled, "oof": accuracy(oof, y), "baseline_gmp": accuracy(d["gmp_pct"], y),
+                 "baseline_median": accuracy(med, y), "spread_sd": float(y.std()),
+                 "gmp_bias": {"n": int(n), "mean_overstatement_pts": float((d["gmp_pct"] - y).mean())},
+                 "dates": [str(d["listing_date"].min().date()), str(d["listing_date"].max().date())] if "listing_date" in d and d["listing_date"].notna().any() else None})
+    return full
+
+
+def fit_models(df: pd.DataFrame) -> dict:
+    """The model saved for the app: the pooled ridge model (fallback, used only when no GMP is given) with the GMP-anchored model attached when there is enough GMP data."""
+    ridge = fit_gain_model(df)
+    try:
+        ridge["gmp_model"] = fit_gmp_model(df)
+    except ValueError:
+        pass
+    return ridge
 
 
 def save_model(model: dict, path: Path | None = None) -> Path:
@@ -586,10 +711,18 @@ def forecast_report(df_scored: pd.DataFrame, train_frac: float = 0.6) -> dict | 
         return None
     m = fit_gain_model(train)
     Xt = forecast_features(test)[m["features"]]
-    pred = _predict_core({k: m[k] for k in ("mu", "sd", "beta", "intercept")} | {"cols": m["features"]}, Xt)
+    pred = _predict_core({k: m[k] for k in ("mu", "sd", "beta", "intercept", "lo", "hi") if k in m} | {"cols": m["features"]}, Xt)
     y = test["listing_gain_pct"]
     out = {"train_n": len(train), "test_n": len(test), "features": m["features"], "model": accuracy(pred, y),
            "mean_only": accuracy(pd.Series(float(train["listing_gain_pct"].mean()), index=test.index), y),
            "gmp": accuracy(test["gmp_pct"], y) if "gmp_pct" in test and test["gmp_pct"].notna().sum() >= 5 else None,
            "spread_sd": float(y.std())}
+    try:
+        gm = fit_gmp_model(train)
+        tg = test[test["gmp_pct"].notna()].copy() if "gmp_pct" in test else test.iloc[0:0]
+        if len(tg) >= 10:
+            out["gmp_model"] = {"train_n": gm["n_train"], "test_n": int(len(tg)), "model": accuracy(pd.Series(_gmp_predict_rows(gm, tg), index=tg.index), tg["listing_gain_pct"]),
+                                "gmp_raw": accuracy(tg["gmp_pct"], tg["listing_gain_pct"]), "median": accuracy(pd.Series(float(train["listing_gain_pct"].median()), index=tg.index), tg["listing_gain_pct"])}
+    except ValueError:
+        pass
     return out

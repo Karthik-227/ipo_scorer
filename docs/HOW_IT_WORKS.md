@@ -4,12 +4,12 @@ A guide for someone learning machine learning who wants to **understand every mo
 it**. It teaches the concepts *through* the project: each idea is introduced where the code uses it, with real numbers.
 
 > **Honesty notes.** (1) The code, tests and this guide were produced with an AI coding assistant; read the code before you rely on or
-> present any of it. (2) Numbers marked **[REAL]** come from 124 real IPOs (details in section 2.5 and `docs/BACKTEST.md`); numbers marked
-> **[SYNTHETIC]** come from made-up data used to test the tools. (3) Part of the real data (the GMP column) comes from a spreadsheet whose origin
+> present any of it. (2) Numbers marked **[REAL]** come from 201 real IPOs (details in section 2.5 and `docs/BACKTEST.md`); numbers marked
+> **[SYNTHETIC]** come from made-up data used to test the tools. (3) Part of the real data (the GMP column) comes from spreadsheets whose origin
 > could not be verified. (4) Nothing here is investment advice.
 
-**How to read it.** Sections 1 to 4 explain the *models*. Section 5 explains *how we judge them*, which is the most valuable ML skill in
-the project. Section 6 shows *what we actually found*. Sections 7 to 11 help you *explain and practise*.
+**How to read it.** Sections 1 to 4 explain the *models*, including how the headline model changed when more data arrived. Section 5 explains *how we judge models*, which is
+the most valuable ML skill in the project. Section 6 shows *what we found*. Sections 7 to 12 help you *explain and practise*.
 
 ---
 
@@ -19,15 +19,16 @@ the project. Section 6 shows *what we actually found*. Sections 7 to 11 help you
 |---|---|---|
 | 1 | A **rule-based scorer**: dozens of facts about an IPO become 0-100 scores, are weighted, and end in a verdict | A *knowledge-driven* model: no data needed, but its weights are guesses |
 | 2 | **Confidence**: thin data is pulled toward neutral; verdicts are marked "provisional" | Don't claim more than the evidence supports (shrinkage) |
-| 3 | **Automatic data collection** (issue pages, subscription, anchors, market, news) with validation and fail-soft behaviour | Real ML is mostly data work: schemas, ranges, missing values |
-| 4 | **Verification layers** for the offer-document reader (quotes must exist on the cited page; tables must reproduce their own totals) | Treat model output (especially an LLM's) as *untrusted* until checked |
+| 3 | **Automatic data collection** with validation and fail-soft behaviour | Real ML is mostly data work: schemas, ranges, missing values |
+| 4 | **Verification layers** for the offer-document reader | Treat model output (especially an LLM's) as *untrusted* until checked |
 | 5 | A **ledger** (My IPOs) and a **track record** | Collect your own labelled outcomes over time |
 | 6 | A **backtest harness**: score past IPOs and compare with what happened | *Evaluation*: do the guesses hold up? |
-| 7 | A **learned forecast** (ridge regression) that outputs a percentage with a range | *Data-driven* model, fitted and validated honestly |
-| 8 | A **first real-data run** on 124 IPOs | The verdict on the original hand-made weights (spoiler: weak) |
+| 7 | A **pooled regression forecast** (ridge) that outputs a percentage with a range | Data-driven model, fitted and validated honestly |
+| 8 | A first run on **124 IPOs**: the scorer was weak; the forecast looked slightly better than raw GMP | An encouraging but fragile result |
+| 9 | **More data (2024) arrived**: the pooled forecast turned out *worse* than raw GMP | **The most important lesson**: small-sample conclusions can reverse; evaluate under realistic protocols |
+| 10 | The headline model became a **GMP-anchored** correction with size-dependent ranges; the pooled model became a labelled fallback | Choosing a design because the evidence supports it, not because it is fancier |
 
-The arc is the usual one in applied ML: *start with a hypothesis → build it → measure it properly → be willing to find it was weaker
-than you hoped → keep what the evidence supports.*
+The arc is the usual one in applied ML: *hypothesis, build, measure properly, find it weaker than hoped, find a better-supported design, measure again.*
 
 ---
 
@@ -35,17 +36,14 @@ than you hoped → keep what the evidence supports.*
 
 **Goal.** Before an IPO lists, estimate how it will trade on its first day.
 
-**Target (label), `y`.** The *listing gain*: `(NSE listing-day open ÷ issue price − 1) × 100`, in percent. Example: issue price 642,
-NSE open 700 gives `+9.03%`. Why the *open* and why NSE: it is the first traded price, the number people quote, and one consistent
-definition across IPOs. (Using the BSE open instead would give +6.7% for the same IPO, a reminder that *the definition of y is a modelling decision*.)
+**Target (label), `y`.** The *listing gain*: `(NSE listing-day open ÷ issue price − 1) × 100`, in percent. Example: issue price 642, NSE open 700 gives `+9.03%`. Why the *open* and why NSE: it is the first
+traded price, the number people quote, and one consistent definition across IPOs. (The BSE open would give +6.7% for the same IPO: *the definition of y is a modelling decision*.)
 
-**Decision point.** *After bidding closes and before listing.* This decides what may be used as an input. Anything not knowable at that
-moment would be **leakage** (section 5.2).
+**Decision point.** *After bidding closes and before listing.* This decides what may be used as an input; anything not knowable then would be **leakage** (section 5.2).
 
-**Inputs (features), `X`.** Subscription multiples (QIB, NII, retail, total), the grey-market premium (GMP), issue size, the Nifty's
-30-day trend, valuation and quality ratios, anchor-investor mix, and so on.
+**Inputs (features), `X`.** The grey-market premium (GMP), subscription multiples (QIB, NII, retail, total), issue size, the Nifty's 30-day trend, valuation and quality ratios, anchor-investor mix, and so on.
 
-**Type of problem.** *Supervised regression*: learn a function `f` with `f(X) ≈ y` from past examples. Vocabulary you will use constantly:
+**Type of problem.** *Supervised regression*: learn a function `f` with `f(X) ≈ y` from past examples.
 
 | Term | Meaning here |
 |---|---|
@@ -55,20 +53,20 @@ moment would be **leakage** (section 5.2).
 | Residual | `y − ŷ`: how far off a prediction was |
 | Overfitting | Learning the quirks of the training set so well that new data does badly |
 
-**Why this particular problem is hard** (it shapes every decision later):
+**Why this problem is hard** (it shapes every decision later):
 - **Noisy.** Two similar IPOs can list very differently. Part of the gain is simply not knowable beforehand (*irreducible noise*).
-- **Heavy-tailed.** [REAL] gains averaged +9.6% but the median was +5.4%; the range ran from −39.6% to +65.7% with three IPOs near +65%. A few extremes dominate averages.
-- **Small data.** 124 rows (104 with a GMP). Small samples make everything wobbly.
-- **Shifting regimes.** A hot market and a cold market behave differently; the past may not repeat.
+- **Heavy-tailed.** [REAL] 201 IPOs: mean +16.8%, median +8.4%, standard deviation 28.8 points, range −39.6% to +181.5%. A few extremes dominate averages.
+- **Regimes shift.** [REAL] The mean gain was **+28.6% in 2024, +8.9% in 2025, +11.5% in 2026** (the 2026 sample is partial). A model fitted to one regime can be wrong in the next. This turned out to matter a great deal (section 4.4).
+- **Small data.** 201 rows (181 with a GMP) is small for machine learning.
 
 **Two models live in this repo** and it is worth being able to say how they differ:
 
 | | The **scorer** (`ipo/scoring.py`) | The **forecast** (`ipo/backtest.py`) |
 |---|---|---|
 | Output | A 0-100 score and a verdict | A percentage with a range |
-| Where the numbers come from | Chosen by a human (judgement) | Learned from data (ridge regression) |
-| Needs historical data? | No | Yes (at least 40 IPOs; more is better) |
-| Transparent? | Fully: every score has a reason | Coefficients are inspectable, but it is a fitted model |
+| Where the numbers come from | Chosen by a human (judgement) | Learned from data (least squares / ridge) |
+| Needs historical data? | No | Yes (at least 40 IPOs with a GMP; more is better) |
+| Transparent? | Fully: every score has a reason | Coefficients are inspectable, but it is fitted |
 | Style | *Knowledge-driven* ("expert system") | *Data-driven* (statistical learning) |
 
 ---
@@ -76,33 +74,31 @@ moment would be **leakage** (section 5.2).
 ## 2. The data
 
 ### 2.1 One schema as the single source of truth
-Every input is declared once in `ipo/schema.py`: its name, type, **valid range**, and where it comes from. `clean()` rejects values outside
-the range (a P/E of 50,000 or a negative subscription). This is the cheap, unglamorous step that prevents "garbage in, garbage out".
+Every input is declared once in `ipo/schema.py`: its name, type, **valid range**, and source. `clean()` rejects values outside the range (a P/E of 50,000, a negative subscription): the cheap, unglamorous step that prevents "garbage in, garbage out".
 
-### 2.2 Missing values: two different policies
-- **Scorer: never guess.** A missing input is *left out*; the remaining inputs are re-weighted, and a *coverage* number records how much was
-  knowable. (Section 3.)
-- **Forecast: impute with the average and warn.** A missing feature is replaced by the training mean (after standardising, that is `0`), so it
-  contributes "an average amount". The app then warns, because the model's accuracy was measured *with* those inputs present.
-
-Missing data is rarely random. IPOs without a GMP may be systematically the less-followed ones; filling them with an average quietly
-assumes they are typical. Knowing *why* data is missing is part of the job.
+### 2.2 Missing values: different policies for different jobs
+- **Scorer: never guess.** A missing input is *left out*; the rest are re-weighted, and a *coverage* number records how much was knowable (section 3).
+- **Forecast: say so loudly.** When a GMP is entered, the GMP-anchored model runs. When it is not, the app falls back to a pooled model that fills missing inputs with the training average, and **warns** that this is far less reliable.
+- Missing data is rarely random: IPOs without a GMP may be systematically the less-followed ones, so filling them with an average quietly assumes they are typical.
 
 ### 2.3 Provenance and verification
-Some data came from an AI-generated list. Rather than trust it, every IPO was matched to its own public page and **accepted only if the listing
-date and issue price both agreed**. What this catches: wrong names, wrong prices, wrong dates. What it *cannot* catch: IPOs the list simply left out.
+Some data came from supplied spreadsheets. Rather than trust them, every IPO was matched to its own public page and **accepted only if independent facts agreed**. For 2025 that was the listing date and the issue price. The 2024 pages carry no listing date, so those IPOs were verified by the issue price, by the spreadsheet's
+listing open equalling the page's NSE or BSE open, *and* by the anchor-bid date falling 3 to 16 days before listing. Verification catches wrong names, prices and dates. It **cannot** catch IPOs a list simply left out.
 
-A second check compared the supplied spreadsheet with the pages: its listing prices matched the NSE open for 89 of 90 IPOs (the other matched BSE), but its
-*total subscription* matched the page within 5% for only 3 of 90. The likely reason is a different *definition* (for example, whether the anchor portion is counted). The
-project uses the page's number everywhere for consistency. **Lesson: two columns with the same name can measure different things. Check definitions before you pool data.**
+A second check compared the spreadsheets with the pages: their *listing prices* matched (77 of 77 in 2024; 89 of 90 in 2025, the rest the BSE open), but their *total subscription* matched the page within 5% for only 3 of 77 and 3 of 90. Likely a different *definition* (for example whether the anchor portion is counted); the project uses the page's number throughout.
+**Lesson: two columns with the same name can measure different things. Check definitions before you pool data.**
 
 ### 2.4 What was *not* collected, on purpose
-The full history of IPOs, and the QIB/NII/retail breakdown for older IPOs, sit behind a paid login on the source site. The project does not work around
-that. That is why the data set is 124 rows and not thousands, and it is a real-world reminder that **data access shapes what you can conclude**.
+The full IPO history, and the QIB/NII/retail breakdown for older IPOs, sit behind a paid login on the source site. The project does not work around that. That is why the data set is 201 rows and not thousands, and it is a real-world reminder that **data access shapes what you can conclude**.
 
 ### 2.5 The real data set [REAL]
-124 mainboard IPOs: 90 listed in 2025 (from a supplied list of 95 equity IPOs; 5 could not be matched) and 34 listed 25 Sep to 15 Dec 2026. 104 have a GMP. Gains:
-mean +9.6%, median +5.4%, standard deviation 17.2 points, 71% positive. March-April 2025 and most of Jan-Sep 2026 are absent.
+201 mainboard IPOs: 77 listed in 2024, 90 in 2025 (from supplied lists of 91 and 95 equity IPOs; 14 and 5 could not be matched) and 34 between 25 Sep and 15 Dec 2026. 181 have a GMP.
+
+| Year | n | mean gain | median | sd | with GMP |
+|---|---|---|---|---|---|
+| 2024 | 77 | +28.6% | +15.6% | 38.5 | 77 |
+| 2025 | 90 | +8.9% | +5.7% | 16.2 | 90 |
+| 2026 (partial) | 34 | +11.5% | +4.7% | 19.6 | 14 |
 
 ---
 
@@ -119,7 +115,7 @@ def lin(x, bad, good):       # 0 at `bad`, 100 at `good`, straight line between,
 def loglin(x, bad_x, good_x):  # the same, but on a log10 scale (for subscription multiples)
     return lin(math.log10(x), math.log10(bad_x), math.log10(good_x))
 ```
-This is **min-max scaling with clipping**, where the human picks the endpoints. It is also a tiny hand-made *piecewise-linear activation*. Worked examples (computed by the code):
+This is **min-max scaling with clipping**, where a human picks the endpoints. It is also a tiny hand-made *piecewise-linear activation*. Worked examples (computed by the code):
 
 | Input | Rule | Score |
 |---|---|---|
@@ -132,206 +128,188 @@ This is **min-max scaling with clipping**, where the human picks the endpoints. 
 **Why a log scale for subscription?** Going from 1× to 2× is a much bigger change in demand than from 100× to 101×. Ratios are better compared by multiples than by differences, and `log` turns multiples into differences. Heavy-tailed positive inputs often want a log.
 
 ### 3.2 Combine inputs within a category
-A *weighted average over the inputs that are known*:
-```
-category score = Σ (weight × score) / Σ (weight)        over known inputs only
-```
-Demand example: QIB 20× (weight 30), NII 40× (15), retail 8× (10), bidding closed: `(30×76.6 + 15×90.1 + 10×69.4) / 55 = 79.0`.
+A *weighted average over the inputs that are known*: `category score = Σ (weight × score) / Σ (weight)`. Demand example: QIB 20× (weight 30), NII 40× (15), retail 8× (10), bidding closed: `(30×76.6 + 15×90.1 + 10×69.4) / 55 = 79.0`.
 During an open issue each subscription weight is multiplied by a **confidence** (day 1: 0, day 2: 0.25, day 3: 0.6, final: 1.0), because most institutional bids arrive on the last day.
 
 ### 3.3 Combine categories into a view, and measure coverage
-Two *horizons* use different category weights: **listing** (demand 28, valuation 13, market 12, GMP 7, buzz 7, offer 9, business 8, financials 6, governance 5, supply 5)
-and **long-term** (financials 25, business 22, valuation 20, governance 15, offer 10, ...). The full tables are in `docs/METHODOLOGY.md`.
+Two *horizons* use different category weights: **listing** (demand 28, valuation 13, market 12, GMP 7, buzz 7, offer 9, business 8, financials 6, governance 5, supply 5) and **long-term** (financials 25, business 22, valuation 20, governance 15, offer 10, ...). Full tables: `docs/METHODOLOGY.md`.
 ```
 raw score = Σ (category weight × category score) / Σ (category weights that have data)
 coverage  = Σ (category weight × share of that category's inputs known) / Σ (all category weights)
 ```
-**Coverage is a measure of how much of the model could actually run.** It is not a probability, but it is the honest answer to "how much did this verdict rest on?".
+**Coverage measures how much of the model could actually run.** It is not a probability, but it is the honest answer to "how much did this verdict rest on?".
 
 ### 3.4 Shrink toward neutral when evidence is thin
 ```
 adjusted = 50 + (raw − 50) × min(1, coverage / 0.7)
 ```
-Example: raw 75 with coverage 0.38 gives `50 + 25 × (0.38/0.7) = 63.6`. At coverage 0.70 or more nothing changes. Confidence is *High* at 0.70+, *Medium* from 0.40, otherwise *Low*;
-below 0.20 coverage there is no verdict at all.
-
-**ML connection: shrinkage / regularisation.** When you know little, you should lean on a prior (here, "average = 50"). This is the same instinct as ridge regression (section 4) and as Bayesian
-estimates that blend a prior with data. It is *similar in spirit*, not mathematically identical.
+Example: raw 75 with coverage 0.38 gives `50 + 25 × (0.38/0.7) = 63.6`. At coverage 0.70 or more nothing changes. Confidence is *High* at 0.70+, *Medium* from 0.40, otherwise *Low*; below 0.20 coverage there is no verdict.
+**ML connection: shrinkage / regularisation.** When you know little, lean on a prior (here "average = 50"). Same instinct as ridge regression and Bayesian estimates; *similar in spirit*, not mathematically identical.
 
 ### 3.5 Guardrails: red flags cap the score
-Rules override the average. A **hard** flag (criminal cases, regulatory action, auditor qualification, severe governance news) caps the score at 39. A **soft** flag (negative cash flow with
-reported profit, P/E far above peers without growth, QIBs under-subscribed on a closed issue) caps it at 59. These are *hard-coded constraints*, common in production systems because a high average
-should not be allowed to hide a dealbreaker.
+A **hard** flag (criminal cases, regulatory action, auditor qualification, severe governance news) caps the score at 39; a **soft** flag (negative cash flow with reported profit, P/E far above peers without growth, QIBs under-subscribed on a closed issue) caps it at 59. *Hard-coded constraints* are common in production systems because a high average should not hide a dealbreaker.
 
 ### 3.6 Bands and the plain-words verdict
-`≥ 72` APPLY, `≥ 60` LEAN APPLY, `≥ 45` NEUTRAL, otherwise AVOID. Cutting a continuous score into labels throws information away (an IPO at 59.9 and 60.1 are almost the same, but get different words), which is why the app also shows the score and the confidence.
-`ipo/report.py` then combines the two horizons into one sentence. A horizon with *Low* confidence counts as **provisional**, never "confirmed".
+`≥ 72` APPLY, `≥ 60` LEAN APPLY, `≥ 45` NEUTRAL, otherwise AVOID. Cutting a score into labels throws information away (59.9 and 60.1 are nearly the same but get different words), which is why the app also shows the score and confidence.
+`ipo/report.py` combines the two horizons into one sentence; a horizon with *Low* confidence counts as **provisional**.
 
 ### 3.7 A complete example (computed by the real code)
-Inputs: QIB 20×, NII 40×, retail 8× (final), ROCE 18%, IPO P/E 40 vs peers 90, Nifty +2%, VIX 15.
-
-| Category | Score |
-|---|---|
-| Demand | 79.0 |
-| Valuation | 100.0 |
-| Financial health | 58.8 |
-| Market mood | 70.0 |
-| Everything else | unknown (left out) |
-
-Listing view: raw 79.7, **coverage 0.32**, adjusted 63.7: **LEAN APPLY, Low confidence**. Long-term view: coverage 0.17, below the 0.20 floor: **INSUFFICIENT DATA**.
-One set of facts, two honest answers.
+Inputs: QIB 20×, NII 40×, retail 8× (final), ROCE 18%, IPO P/E 40 vs peers 90, Nifty +2%, VIX 15. Categories: Demand 79.0, Valuation 100.0, Financial health 58.8, Market mood 70.0, everything else unknown. Listing view: raw 79.7, **coverage 0.32**, adjusted 63.7: **LEAN APPLY, Low confidence**. Long-term view: coverage 0.17, below the 0.20 floor: **INSUFFICIENT DATA**. One set of facts, two honest answers.
 
 ### 3.8 What kind of model is this?
-A **linear model with human-chosen coefficients and engineered, clipped features**. Compared with a learned model:
+A **linear model with human-chosen coefficients and engineered, clipped features**. Its weakness is the last row of this table:
 
-| | Hand-built scorer | Learned (e.g. regression, trees) |
+| | Hand-built scorer | Learned (regression, trees) |
 |---|---|---|
 | Weights come from | Judgement | Data |
 | Works with no data | Yes | No |
 | Explainable | Completely | Varies |
-| Can be wrong in ways you can't see | **Yes: until you test it** | Yes, but you tested it as part of building it |
-
-That last row is the point of sections 5 and 6.
+| Can be wrong in ways you can't see | **Yes, until you test it** | Yes, but testing was part of building it |
 
 ---
 
-## 4. The learned forecast: ridge regression, explained
+## 4. The learned forecast, and how it changed
 
 ### 4.1 Linear regression in one paragraph
 Predict `ŷ = b0 + b1·x1 + b2·x2 + ...`. Choose the `b`'s that minimise the **sum of squared residuals** on the training data. Each `b` says "how many points of listing gain per unit of this input, holding the others fixed".
 
-### 4.2 Feature engineering used here (`forecast_features`)
-- `log1p` of total/QIB/NII/retail subscription and of issue size (heavy-tailed positives).
-- GMP in percent, the scorer's raw score, and the Nifty's 30-day return as they are.
-- **Standardisation**: subtract the mean and divide by the standard deviation (`z-scores`). Reason: the penalty in ridge treats all coefficients alike, so features must be on comparable scales.
-
-### 4.3 Ridge: regression with a leash
-Minimise `Σ (y − ŷ)² + λ Σ b²`. The second term **penalises large coefficients**. Closed form (this is literally what `_fit_core` solves):
-```
-β = (ZᵀZ + λI)⁻¹ Zᵀ (y − ȳ)         intercept = ȳ    (because the z-features are centred)
-```
-**Why ridge here?** With ~124 rows and inputs that are *correlated* (GMP, subscription and the score all tell similar stories), ordinary regression can produce wild, unstable
-coefficients (*multicollinearity*). The penalty shrinks them toward zero and trades a little **bias** for a lot less **variance**.
-
-**Choosing λ is a bias-variance trade-off.** Out-of-fold accuracy as λ changes [REAL] (this is exercise 2):
+### 4.2 The first design: a pooled ridge model
+The first forecast pooled several inputs: log total subscription, GMP, the scorer's raw score, the Nifty's 30-day return, and (when present) log issue size.
+- **`log1p`** of heavy-tailed positives (subscription, size).
+- **Standardisation** (z-scores): the ridge penalty treats all coefficients alike, so inputs must share a scale.
+- **Capping (winsorising):** each input is capped to the 5th-95th percentile seen in training, so a giant or freak IPO cannot push the model far beyond anything it has seen.
+- **Ridge:** minimise `Σ (y − ŷ)² + λ Σ b²`. Closed form (`_fit_core`): `β = (ZᵀZ + λI)⁻¹ Zᵀ (y − ȳ)`, intercept `= ȳ`. The penalty shrinks coefficients toward zero, trading a little **bias** for less **variance**, which helps when inputs are correlated (*multicollinearity*) and data is scarce.
+- **Choosing λ is a bias-variance trade-off.** On the pooled model with time-blocked folds [REAL, n = 201]:
 
 | λ | typical miss | within ±3 |
 |---|---|---|
-| 0.01 | 7.99 | 35% |
-| 1 | 7.97 | 35% |
-| **10** | **7.87** | **38%** |
-| 100 | 8.53 | 30% |
-| 1000 | 11.19 | 23% |
+| 0.01 | 12.57 | 19% |
+| 1 | 12.53 | 19% |
+| **10** | **12.31** | **17%** |
+| 100 | 12.49 | 21% |
+| 1000 | 17.35 | 8% |
 
-Too small a λ barely regularises; too large *underfits* (the model collapses toward predicting the average). λ = 10 is used. Note how flat the curve is between 0.01 and 10: the choice matters less than people fear.
+Too small barely regularises; too large *underfits* (collapses toward the average). The curve is flat across a wide range, so the choice matters less than people fear.
 
-### 4.4 What happens when an input is missing at prediction time
-Its z-score is set to 0, i.e. "average". The forecast then reflects only the inputs you did supply, and the app warns (especially when **GMP** is missing, because the quoted accuracy was measured on IPOs that had one).
+### 4.3 When it looked good
+With 124 IPOs the pooled model had a typical miss of about 7.9 against 8.2 for the raw GMP, and landed within ±3 points about 38% of the time. Encouraging. It was also exactly the kind of result a small sample can produce by luck.
 
-### 4.5 Reading the real fitted model [REAL]
-Mean gain (intercept) = 9.58, fitted on 124 IPOs. Coefficients are "points of gain per +1 standard deviation of the input":
+### 4.4 When more data arrived: it lost to its own input
+Adding 77 IPOs from 2024 (a much hotter year) changed the picture [REAL]:
 
-| Feature | Coefficient | Reading |
-|---|---|---|
-| GMP (sd = 15.3 points) | **+9.12** | About 0.60 points of gain per point of GMP *after* the other inputs: the market's number gets only partial credit |
-| log total subscription | +4.75 | More demand, higher gain |
-| scorer's raw score | +1.75 | Small: consistent with the scorer being a weak predictor (section 6) |
-| Nifty 30-day return | −0.93 | Tiny and the "wrong" sign for the scorer's assumption: likely noise |
-| log issue size | +4.03 | **Opposite** to the scorer's assumption that smaller issues pop more |
+| | typical miss | within ±3 | ±5 | ±10 |
+|---|---|---|---|---|
+| Raw GMP (n = 181) | **10.8** | 25% | 39% | 61% |
+| Pooled ridge model (time-blocked, n = 201) | 12.3 | 17% | 29% | 59% |
+| Predict the median gain | 18.8 | 14% | 24% | 49% |
 
-**Be careful interpreting coefficients.** With correlated inputs and 124 rows they are fragile. The size coefficient disagrees with the scorer's built-in assumption, which is interesting, but this data cannot tell you whether that is a real effect or
-an artefact (big issues here may simply be the ones with institutional interest and high GMP). *Data can contradict a prior; it takes more data to overturn one.*
+A model built from GMP *plus other things* did worse than GMP alone. Why:
+1. **The intercept carries the average gain level, and that level is regime-dependent.** Mean gains were +28.6% in 2024 and +8.9% in 2025. A model that "remembers" the average of the years it trained on is wrong when the next period differs.
+2. **What was stable was GMP's overstatement:** about **+5.1, +5.0 and +2.8 points** in 2024, 2025 and 2026, even though average gains swung enormously. A *bias correction* transfers across regimes; a *level* does not.
+3. **Extra inputs added noise** (the scorer's score, the Nifty trend), and some rows needed their missing inputs filled with averages.
+4. **Heavy tails** (one IPO gained +181%) magnify all of this when errors are squared.
 
-### 4.6 A range, not just a number
-Point forecast + **empirical residual quantiles** from out-of-fold predictions: the 10th and 90th percentiles of `y − ŷ` are −12.6 and +14.7 [REAL], so the app shows
-"forecast, likely range −13 to +15 around it (about 8 times in 10)". Why empirical quantiles? They make no assumption that errors are bell-shaped (they are not: the tails are heavy).
+**The evaluation protocol mattered too.** The same candidate designs on 181 IPOs with a GMP, under three protocols [REAL] (typical miss in points, lower is better):
 
-**Limitation worth naming: heteroskedasticity.** The errors are not the same size for everyone. When GMP was under 5% the typical miss was 6.7 points; when over 15% it was 10.1 [REAL]. A single fixed-width range is therefore too wide for some IPOs and too narrow for others. Fixes (future work): quantile regression, or conformal prediction with scaled residuals.
+| Design | Leave-one-out | 5 time-blocked folds | Forward-chaining (past → next 20) |
+|---|---|---|---|
+| Raw GMP | 10.82 | 10.82 | 8.28 |
+| GMP minus its median overstatement | 10.28 | 10.32 | 8.35 |
+| `a + b·GMP` (least squares) | 10.37 | 10.34 | 8.26 |
+| `a + b·GMP + c·ln(total subscription)` | 10.20 | 10.15 | 8.08 |
+| Predict the median | 18.49 | 18.79 | 15.27 |
 
-### 4.7 The TMC example (a miss, shown honestly)
-TMC Transformers: total subscription 1.93×, GMP 2.2%, issue size ₹550 cr, Nifty +3.6%. The fitted model gives:
+Leave-one-out and blocked folds let a model train on the *future*; **forward-chaining** trains only on the past and predicts the next block, which is how the model is actually used. The honest reading: **all the GMP-based designs are within about half a point of each other and of raw GMP**, which is inside the noise. The pooled model's apparent edge at 124 rows was not real.
+(A fair warning: five designs were compared on the same rows, so picking whichever looks best would itself overfit. That is why the choice below rests on *robustness reasons*, not on winning a close race.)
 
-| Inputs supplied | Forecast | 80% range |
-|---|---|---|
-| Total subscription **and** GMP (all inputs) | **−6.4%** | −19.0% to +8.4% |
-| GMP but no total subscription | −1.0% | −13.7% to +13.7% |
-| Total subscription but no GMP | +0.8% | −11.8% to +15.5% |
+### 4.5 The headline model: GMP-anchored
+Because GMP carries the signal and its overstatement is stable, the headline model is deliberately simple (`fit_gmp_model`):
+```
+forecast = a + b × GMP + c × ln(1 + total subscription)        fitted by least squares on IPOs that have a GMP
+```
+Real fit [REAL, 181 IPOs]: `a = −0.13`, `b = 1.04`, `c = −1.89`. In words: start from the GMP (almost one-for-one, with the stable correction mostly absorbed in the data), and adjust slightly for total subscription.
+Be cautious reading `c`: it is **negative**, meaning that at the *same* GMP, more subscription lowers the forecast a little. GMP already contains most of what subscription says, so with these two so correlated and 181 rows, `c` is fragile and probably not a real effect to interpret. (A good habit: be suspicious of a coefficient whose sign you cannot explain.)
 
-The actual gain was **+9.0%**. With everything supplied, that is *just outside* the 80% range, a miss of about 15 points. Things worth taking from this:
-- It is an ordinary kind of miss for this problem: a 20% chance of falling outside an 80% range is not a malfunction, and TMC's low demand (1.93×) with a low GMP gave no hint of a pop.
-- TMC is **in the training data**, so even this is optimistic: a model usually does better on rows it has seen.
-- Notice how much the answer moves when an input is missing (−6.4% vs −1.0% vs +0.8%). That is mean imputation at work: a missing input silently becomes "average", which is why the app warns about it.
-- One IPO neither confirms nor refutes a model. What it shows is the scale of the noise.
+Inputs are capped to what the data covers (GMP to 0-116, `ln(1+total)` to 0.83-4.69), so an extreme IPO cannot extrapolate the line wildly.
+
+**Ranges that widen with the GMP.** Misses are not the same size for every IPO. [REAL]
+
+| GMP size | n | typical \|GMP − actual\| | 80% range around the forecast (out of fold) |
+|---|---|---|---|
+| under 5% | 53 | 6.2 | −10.2 to +7.9 |
+| 5-15% | 41 | 7.5 | −5.3 to +9.0 |
+| 15-30% | 39 | 8.6 | −10.8 to +19.6 |
+| 30%+ | 48 | **20.6** | **−32.3 to +22.0** |
+
+This unequal spread is **heteroskedasticity**. A single fixed-width range would be too wide for small GMPs and badly too narrow for big ones. The model uses a separate range per bucket, taken from its *out-of-fold* errors (so it is not flattered by the fit).
+
+### 4.6 The fallback, and why missing GMP is a big deal
+When no GMP is entered, the app uses the pooled ridge model (out-of-fold typical miss 12.3; on the newest 81 IPOs 10.7, within ±3 only 25%) and says plainly that this is a rough guide. Its missing inputs become "average", which is mean imputation: simple, and it hides how much it does not know. That is why the card warns.
+
+### 4.7 Two worked cases (real IPOs; the model has seen both)
+| IPO | Inputs | Forecast (80% range) | Raw GMP | Actual |
+|---|---|---|---|---|
+| Jio Platforms | GMP 22%, total subscription 16.36× | **+17.3%** (+6% to +37%) | +22% | **+21.4%** |
+| Jio Platforms | GMP 25% | +20.4% (+10% to +40%) | +25% | +21.4% |
+| TMC Transformers | GMP 2.2%, total subscription 1.93× | **+0.1%** (−10% to +8%) | +2.2% | **+9.0%** |
+
+Read them honestly. With a GMP of 22 the model landed 4 points *below* the actual while the raw GMP was 0.6 away; with 25 the model was 1 point away. That swing from a 3-point change in one input is typical of how much an individual IPO depends on a single noisy number. TMC fell just outside its 80% range (a 1-in-5 event). Both IPOs are *in the training data*, so these are flattering,
+and **two cases prove nothing**: they illustrate the noise.
 
 ---
 
 ## 5. Judging a model honestly (the most important section)
 
 ### 5.1 Training error lies
-A model evaluated on the data it was fitted to looks better than it is, because it has partly memorised that data. Every accuracy figure that matters here is measured on rows the fit **did not see**.
+A model scored on the data it was fitted to looks better than it is, because it has partly memorised that data. Every accuracy figure that matters here is measured on rows the fit **did not see**.
 
 ### 5.2 Leakage: using information you would not have had
-**Data leakage** is when a feature contains information from the future (or the answer itself). It produces spectacular, fake accuracy. Typical ways it happens here: using the listing price as an input; using last-day GMP for a decision "made on day 1"; using final subscription for an early decision.
-
+**Data leakage** is when a feature contains information from the future (or the answer itself). It produces spectacular, fake accuracy. Typical ways here: using the listing price as an input; using last-day GMP for a decision "made on day 1"; using final subscription for an early decision.
 Controls in the code:
-- `ANSWER_KEY = ("issue_price", "listing_price", "close_price", "listing_gain_pct")` and `INPUT_COLUMNS` are **disjoint**, enforced by an `assert` at import time.
-- A test changes every IPO's listing price and gain to nonsense and checks that the scores **do not change**.
-- The forecast's feature list contains nothing from listing day; another test checks that supplying the outcome cannot change a prediction.
+- `ANSWER_KEY = ("issue_price", "listing_price", "close_price", "listing_gain_pct")` and `INPUT_COLUMNS` are **disjoint**, enforced by an `assert` at import.
+- A test sets every IPO's listing price and gain to nonsense and checks that **scores do not change**.
+- Tests also check that supplying the outcome cannot change either forecast model's prediction.
 
 ### 5.3 Splits: ordering matters for time-ordered data
-A **time-based split** (`time_split`) trains on the oldest 60% and tests on the newest 40%, mimicking real use (you predict the *future* from the *past*). Random splits can leak: a random test IPO may have neighbours from the same week in training, sharing market mood.
-(Exercise 3 shows that on this particular data the two give similar numbers: 7.87 vs 7.84. That is luck of the data, not a licence to shuffle.)
+A **time-based split** (`time_split`) trains on the oldest 60% and tests on the newest 40%, mimicking real use. Random splits can leak: a random test IPO may have neighbours from the same week in training, sharing market mood.
+Evidence [REAL]: the pooled model scores 11.58 under **shuffled** folds but 12.31 under **time-blocked** folds, so shuffling flattered it by about 0.7 points. The GMP-anchored model barely changes (9.94 vs 10.01) because it does not depend on the regime's average level, which is itself a point in its favour.
 
 ### 5.4 Cross-validation and out-of-fold predictions
-When data is scarce you cannot afford a large test set, so rotate: split into `k` blocks, fit on `k−1` blocks, predict the remaining block, repeat. Every row ends up predicted by a model that **never saw it**: an *out-of-fold (OOF) prediction*. The reported accuracy is computed on those.
-`fit_gain_model` uses 5 contiguous (time-ordered) folds; the exploratory checks used **leave-one-out** (k = n).
+When data is scarce you cannot afford a large test set, so rotate: split into `k` blocks, fit on `k−1`, predict the remaining block, repeat. Every row is predicted by a model that **never saw it**: an *out-of-fold (OOF) prediction*. Reported accuracy is computed on those. `fit_gain_model` and `fit_gmp_model` use 5 contiguous, time-ordered folds; the exploratory checks also used leave-one-out and forward-chaining (section 4.4).
 
 ### 5.5 Metrics and what each one hides
 | Metric | What it is | Watch out for |
 |---|---|---|
 | **MAE** ("typical miss") | Mean of `|y − ŷ|` | Pulled up by a few huge misses |
-| **Median absolute error** | Middle miss | Robust: 4.6 vs MAE 7.9 [REAL] shows the heavy tail |
-| **Within ±k points** | Share of predictions closer than k | Intuitive but threshold-dependent: depends on how you pick k |
-| **Spearman rank correlation** | Do higher scores go with higher gains? (Pearson correlation of the *ranks*) | Ignores magnitude; good when the score is not in the target's units, as with the 0-100 scorer |
-| RMSE (not used here) | Root of mean squared miss | Punishes outliers even harder |
+| **Median absolute error** | The middle miss | Robust: for the GMP-anchored model it is **6.0 against a mean miss of 10.0** [REAL], which shows the heavy tail |
+| **Within ±k points** | Share of predictions closer than k | Intuitive but threshold-dependent |
+| **Spearman rank correlation** | Do higher scores go with higher gains? (Pearson correlation of the *ranks*) | Ignores magnitude; right when the score is not in the target's units, as with the 0-100 scorer |
+| RMSE (not used) | Root of mean squared miss | Punishes outliers even harder |
 
-Spearman vs Pearson, with one outlier (exercise 1): for `x = 1..6`, `y = 2,1,4,3,6,60` Pearson is 0.70 while Spearman is 0.89, because the ranks ignore how extreme the 60 is.
+Spearman vs Pearson, with one outlier (exercise 1): for `x = 1..6`, `y = 2,1,4,3,6,60` Pearson is 0.70 and Spearman 0.89, because ranks ignore how extreme the 60 is.
 
 ### 5.6 Baselines: the real competition
-A model is only impressive relative to something simple. Here the baselines are:
-- **Predict the average gain** (typical miss 12.3, within ±3 17% [REAL]).
-- **Use the GMP directly** (miss 8.2, within ±3 31%).
-- **Rank by QIB or by total subscription alone.**
-If a fancy model cannot beat these, it is complexity without value.
+A model is only impressive relative to something simple. Here: **predict the median gain** (typical miss 18.8, within ±3 14% [REAL]); **use the GMP directly** (10.8, 25%); **rank by total subscription alone** (rank correlation +0.68). The last lesson of section 4.4 is exactly this: a model that cannot clearly beat its own strongest input is complexity without value.
 
 ### 5.7 Uncertainty in the evaluation itself: the bootstrap
-A single number like "rank correlation +0.14" hides how much it would change with a different sample. The **bootstrap** estimates that:
-1. Resample the rows *with replacement* to make a new data set of the same size.
-2. Recompute the statistic.
-3. Repeat ~1000 times.
-4. Take the 2.5th and 97.5th percentiles: a **95% interval**.
-
-For the scorer [REAL]: **+0.14, interval −0.05 to +0.31.** The interval includes 0, so the data cannot distinguish the scorer from no relationship. A **paired bootstrap** does the same for a *difference* between two methods (e.g. scorer versus QIB alone), resampling the same rows for both.
-(Exercise 4 has you run it yourself.)
+A single number like "rank correlation +0.17" hides how much it would change with a different sample. The **bootstrap** estimates that: (1) resample the rows *with replacement*; (2) recompute the statistic; (3) repeat ~1000 times; (4) take the 2.5th and 97.5th percentiles: a **95% interval**.
+For the scorer [REAL]: **+0.17, interval +0.02 to +0.30.** At 124 IPOs the interval was −0.05 to +0.31 and included zero; at 201 it just excludes zero. The effect did not grow; the *sample got big enough to detect a small one*. That is **statistical power** in action, and a reminder that "statistically detectable" is not the same as "useful" (+0.17 is weak compared with +0.83 for GMP).
+A **paired bootstrap** does the same for a *difference* between two methods, resampling the same rows for both. (Exercise 4.)
 
 ### 5.8 Sample size and "is this difference real?"
-The gap between the scorer (+0.14) and GMP (+0.80) is enormous compared with the noise at n ≈ 100; that is a safe conclusion. The gap between the forecast's typical miss (7.9) and raw GMP's (8.2) is tiny; no interval was computed for it and, at this size, it should be treated as *not shown to be real*.
-Always ask: "how big is this difference compared with how much it wobbles?"
+The gap between the scorer (+0.17) and GMP (+0.83) is enormous compared with the noise at n ≈ 200: a safe conclusion. The gap between the GMP-anchored forecast's typical miss (10.0) and raw GMP's (10.8) is small; no interval was computed for it and it should be treated as **not shown to be real**. Always ask: *how big is this difference compared with how much it wobbles?*
 
 ### 5.9 Many tries make flukes: the "garden of forking paths"
-Every extra model, feature or setting you try is another chance to find something that looks good by luck. Protections used here:
-- Tune on the **older** IPOs only; judge on the **newer** ones.
-- Pull any tuned weights **halfway back** toward the defaults (`shrink = 0.5`).
-- Call a suggestion "justified" only if its improvement on the held-out IPOs has a bootstrap interval **excluding zero**.
-- Be honest about your own tries: in the exploratory analysis several variants (raw GMP, GMP minus a fixed haircut, a fitted line, adding subscription, adding the Nifty, the shipped model) were compared on the *same* 97 rows. The differences among them were within noise, so the
-  already-existing model was kept rather than whichever variant happened to look best.
+Every extra model, feature or setting you try is another chance to find something that looks good by luck. Protections used here: tune on the **older** IPOs and judge on the **newer**; pull any tuned weights **halfway back** toward the defaults (`shrink = 0.5`);
+call a suggestion "justified" only if its held-out improvement has a bootstrap interval **excluding zero**. And be honest about your own tries: the design comparison in 4.4 looked at five variants and three protocols on the same rows, which is exactly why its conclusion is "they are all about the same", not "this one wins".
 
 ### 5.10 Testing the tester
-An evaluation tool can be wrong silently. So it was tested on data where the truth is known:
-- **Planted signal [SYNTHETIC]:** gains built as `7·ln(QIB) + noise`. The harness must detect it. It also correctly reports that *QIB alone beats the scorer*, because the scorer dilutes the one feature that matters.
-- **Pure noise:** the harness must not "find" a signal. A 95% interval excludes zero about 1 time in 20 by chance, so the test is a *false-alarm rate*: over 25 noise data sets at most 5 may look significant (expected about 1). (An earlier version asserted "never", and failed for a perfectly good reason: that is not how 95% intervals behave.)
-- **Leakage test:** described in 5.2.
-- **How achievable is ±3? [SYNTHETIC]** with gains `7·ln(QIB) + noise`, the share of IPOs forecast within ±3 points falls as unexplainable scatter grows:
+An evaluation tool can be wrong silently, so it is tested on data where the truth is known:
+- **Planted signal [SYNTHETIC]:** gains built as `7·ln(QIB) + noise`; the harness must detect it, and it correctly reports that QIB alone beats a scorer that dilutes it.
+- **Pure noise:** the harness must not "find" a signal. A 95% interval excludes zero about 1 time in 20 by chance, so the test is a *false-alarm rate*: over 25 noise data sets at most 5 may look significant (expected about 1). An earlier version asserted "never" and failed for a good reason: that is not how 95% intervals behave.
+- **A planted correction [SYNTHETIC]:** gains built as `a + 0.9·GMP + noise`, with noise growing with GMP; the GMP-anchored model must recover the slope and produce wider ranges for bigger GMPs.
+- **Leakage and capping tests** (5.2, 4.2, 4.5).
+- **How achievable is ±3? [SYNTHETIC]** the share within ±3 points falls as unexplainable scatter grows:
 
 | unexplained scatter (sd) | within ±3 | within ±5 | within ±10 |
 |---|---|---|---|
@@ -342,31 +320,32 @@ An evaluation tool can be wrong silently. So it was tested on data where the tru
 | 20 | 13% | 20% | 39% |
 
 ### 5.11 Selection and survivorship bias
-If the list of IPOs you test on leaves some out for reasons related to how they performed, every result is biased, and no amount of statistics fixes it. Verifying each listed IPO against its page protects against *wrong entries*. It does nothing about *omissions*: that needs a complete list. This is why the project asks for a complete list for a date window rather than a hand-picked one.
+If the list of IPOs you test on leaves some out for reasons related to how they performed, every result is biased and no statistics fix it. Verifying each listed IPO against its page protects against *wrong entries*, not *omissions*. That is why the project asks for a complete list for a date window rather than a hand-picked one, and why the 19 names that could not be matched are reported rather than silently dropped.
 
 ---
 
-## 6. What the real data says [REAL]
+## 6. What the real data says [REAL, 201 IPOs]
 
 | Result | Value |
 |---|---|
-| Scorer's listing score vs gain (rank correlation) | **+0.14** (95% interval −0.05 to +0.31) |
-| Total subscription alone (n = 124) | +0.64 |
+| Scorer's listing score vs gain (rank correlation) | **+0.17** (95% interval +0.02 to +0.30) |
+| Total subscription alone (n = 201) | +0.68 |
 | QIB alone (n = 13) | +0.50 |
-| **GMP alone (n = 104)** | **+0.80** |
-| GMP used directly as the forecast | typical miss 8.2; within ±3: 31%, ±5: 47%, ±10: 71% |
-| GMP's average error | overstated the real gain by **+4.7 points** |
-| Forecast model, out of fold (n = 124) | typical miss 7.9; within ±3: 38%, ±5: 52%, ±10: 73% |
-| "Predict the average" | typical miss 12.3; within ±3: 17% |
-| Held out: fit on oldest 74, test on newest 50 | typical miss 8.5; within ±3: 34%, ±5: 42%, ±10: 74% |
+| **GMP alone (n = 181)** | **+0.83** |
+| Raw GMP as the forecast | typical miss 10.8; within ±3: 25%, ±5: 39%, ±10: 61%; overstated by **+4.9 points** on average |
+| GMP-anchored forecast, out of fold (n = 181) | typical miss 10.0; within ±3: 26%, ±5: 42%, ±10: 66% |
+| "Predict the median" | typical miss 18.8; within ±3: 14% |
+| Held out (train oldest, test newest 61 with GMP) | forecast 7.6 (±3 38%, ±5 54%, ±10 79%); raw GMP 7.9 (33%, 51%, 72%); median 14.0 |
+| Pooled fallback (no GMP) | out of fold 12.3 (±3 17%); held out 10.7 (±3 25%) |
 
-### Six lessons
-1. **Priors versus evidence.** The hand-built weights looked reasonable and the score *felt* informative, yet on this data it adds nothing detectable, while demand and GMP carry the signal. Likely contributors: for most of these IPOs the scorer was missing its main input (QIB/NII/retail are paywalled for older IPOs); fundamentals tend to matter more for long-run value than for a day-one pop; and the weights were never fitted. *Plausible expert-built models should be tested, not trusted.* This finding is a success of the process, not a failure of it.
-2. **Systematic bias.** GMP overstated gains by ~4.7 points on average, in every GMP bucket. Correcting a known bias (calibration) is often worth more than a cleverer model. The fitted model implicitly does this (GMP gets a 0.6 pass-through).
-3. **Irreducible noise.** The model's out-of-fold typical miss (7.9) is large compared with ±3. Even the market's own estimate misses by about 8. When the target is this noisy, *how close you can get is limited by the data, not the algorithm.* Promising ±3 would have been promising something the data cannot support.
-4. **Heavy tails.** Median miss 4.6 against a mean miss of 7.9 means most IPOs are predicted better than the average error suggests, and a minority of big surprises dominate the average. Choosing the metric changes the story.
-5. **Definitions matter** (section 2.3): same column name, different quantity.
-6. **Small *n* humbles everything.** At 124 rows, many apparent differences are noise.
+### Seven lessons
+1. **Priors versus evidence.** The hand-built weights looked reasonable, yet the score is only weakly related to listing gains while GMP and demand carry the signal. *Plausible expert-built models should be tested, not trusted.* This is a success of the process, not a failure.
+2. **Small-sample conclusions can reverse.** A pooled model that looked slightly better than GMP at 124 IPOs was clearly worse at 201. Hold results loosely until they survive more data.
+3. **Regimes shift; stable quantities transfer.** The average gain level swung from +28.6% to +8.9% across years, but GMP's overstatement stayed near +5 points. Model the stable relationship, not the level.
+4. **Evaluate the way you will use the model** (forward-chaining or time-blocked), not in ways that let it peek at the future.
+5. **Uncertainty is part of the answer.** Ranges that widen with the GMP (±8 at small GMPs, −32 to +22 at 30%+) are more honest than one number. The headline accuracy is a quarter to a third of forecasts within ±3 points.
+6. **Irreducible noise caps accuracy.** Even the best simple forecast misses by about 8 to 10 points typically; promising ±3 would be promising something the data cannot support.
+7. **Definitions and provenance matter.** Same column name, different quantity (subscription); an unverifiable GMP source; omissions that verification cannot catch.
 
 ---
 
@@ -375,9 +354,9 @@ If the list of IPOs you test on leaves some out for reasons related to how they 
 - **Tests as scientific controls** (5.10), not just "does it run".
 - **Determinism:** bootstrap seeds are fixed so reports are reproducible.
 - **Fail soft and say so:** every fetcher returns a note; blanks are shown, not hidden.
-- **Provenance:** where each number came from is recorded; unverifiable sources are labelled unverifiable.
-- **Versioned artefacts:** the saved model is a small JSON with a `version`; unknown versions are ignored rather than half-loaded.
-- **Separation:** the scoring, reporting and backtesting code import no network code, so they can be tested offline (CI runs the suite with the network blocked).
+- **Provenance:** where each number came from is recorded; unverifiable sources are labelled.
+- **Versioned artefacts:** the saved model is a small JSON with a `version`; unknown versions are ignored; older saved models without the newer parts still load.
+- **Separation:** scoring, reporting and backtesting import no network code, so CI runs the suite with the network blocked.
 - **Privacy and legality:** local-first; no scraped data is committed; paywalled data is not circumvented.
 
 ---
@@ -389,14 +368,14 @@ If the list of IPOs you test on leaves some out for reasons related to how they 
 | Valid ranges, field registry | `ipo/schema.py` (`FIELDS`, `clean`) |
 | Min-max scaling, log scaling | `ipo/scoring.py` (`lin`, `loglin`) |
 | Weighted aggregation, coverage, shrinkage, caps | `ipo/scoring.py` (`_score_categories`, `score_ipo`, `find_flags`) |
-| Plain-words verdict | `ipo/report.py` (`final_verdict`, `factor_lists`) |
+| Plain-words verdict | `ipo/report.py` |
 | Leakage guard | `ipo/backtest.py` (`ANSWER_KEY`, `INPUT_COLUMNS`, `row_fields`) |
-| Time-based split | `ipo/backtest.py` (`time_split`) |
-| Rank correlation, bootstrap, paired bootstrap | `spearman`, `corr_ci`, `corr_diff_ci` |
-| Baselines and accuracy ("within ±k") | `baselines`, `accuracy` |
-| Ridge, standardisation, mean imputation | `_fit_core`, `_predict_core` |
-| Out-of-fold evaluation, intervals | `fit_gain_model` |
-| Held-out test of the forecast | `forecast_report` |
+| Time-based split, rank correlation, bootstrap | `time_split`, `spearman`, `corr_ci`, `corr_diff_ci` |
+| Baselines and "within ±k" accuracy | `baselines`, `accuracy` |
+| Pooled ridge, standardisation, capping | `_fit_core`, `_predict_core`, `fit_gain_model` |
+| **GMP-anchored model and bucketed ranges** | `fit_gmp_model`, `predict_gain` |
+| Saved model with both parts | `fit_models`, `save_model`, `load_model` |
+| Held-out test of the forecasts | `forecast_report` |
 | Constrained tuning with validation | `tune_listing_weights` |
 | Plain-words conclusions | `interpret` |
 | The tests of the tester | `tests/test_backtest.py` |
@@ -405,35 +384,35 @@ If the list of IPOs you test on leaves some out for reasons related to how they 
 
 ## 9. Explaining the project
 
-**Two-minute version.** "I built a tool that gathers public data on an Indian IPO and gives a second opinion on it. The first version was a transparent rule-based score whose
-weights were my judgement, with a confidence level that pulls the answer toward neutral when data is thin. Then I did the part that matters: I backtested it on 124 real IPOs with a held-out period, comparing
-it to simple baselines, with bootstrap intervals and leakage tests. It showed my hand-made score was weak: grey-market premium and subscription predicted listing gains far better. So I added a
-data-driven ridge-regression forecast that outputs a percentage with a range, and measured honestly how often it lands within ±3 points (about 38% of the time), because the target is
-too noisy to promise more. I also tested the evaluation code itself on synthetic data."
+**Two-minute version.** "I built a tool that gathers public data on an Indian IPO and gives a second opinion. The first version was a transparent rule-based score whose weights were my judgement, with a confidence level that pulls
+the answer toward neutral when data is thin. Then I did the part that matters: I backtested it on 201 real IPOs across three years, with a held-out period, simple baselines, bootstrap intervals and leakage tests. It showed my hand-made
+score was only weakly related to listing gains; the grey-market premium and subscription predicted them far better. I'd also built a pooled regression forecast that looked slightly better than GMP on the first 124 IPOs, but once a much hotter year was added it was worse, because it carried the average gain level from one market regime to
+the next. What stayed stable was how much GMP overstates gains, so the final model corrects GMP directly, with ranges that widen for big GMPs, and reports honestly that it lands within ±3 points only about a quarter to a third of the time."
 
 **Likely questions, with answers**
-1. *Why not a neural net or gradient boosting?* With ~124 rows and correlated inputs, a heavily regularised linear model is the sensible choice: low variance, inspectable, hard to overfit. More flexible models would need far more data.
+1. *Why not a neural net or boosting?* About 200 rows and correlated inputs: a simple, regularised linear model is the sensible choice. More flexible models need far more data.
 2. *Why rank correlation for the scorer?* Its 0-100 scale is not in percent, and Spearman cares about ordering and resists outliers.
-3. *How do you know you did not leak the answer?* The answer columns are disjoint from the inputs (asserted), and a test proves changing them cannot change a score or prediction.
-4. *What is the baseline?* Predict the average, use GMP directly, rank by QIB or total subscription. Beating those is the bar.
-5. *Why a time split?* Because in use you predict the future from the past; shuffled splits can leak market mood.
-6. *Why did you use ridge?* Correlated inputs and a small sample: the penalty trades a little bias for much less variance.
-7. *How do you get the range?* Empirical 10th/90th percentiles of out-of-fold residuals, which assume nothing about error shape.
-8. *What would make you distrust the result?* A small, possibly selected sample; an unverified GMP source; one regime; uneven coverage of months; and untested differences between close methods.
-9. *Why not promise ±3 points?* Because the measured noise floor makes it unreachable for most IPOs; the honest claim is a calibrated range and a typical miss better than the alternatives.
-10. *What would you do next?* More complete data (verified, contiguous windows), quantile regression or scaled conformal intervals for heteroskedastic errors, and re-testing on IPOs listed after the model was fitted.
+3. *How do you know you did not leak the answer?* The answer columns are disjoint from the inputs (asserted), and tests prove changing them cannot change a score or a forecast.
+4. *What is the baseline?* Predict the median, use GMP directly, rank by total subscription. Beating those is the bar.
+5. *Why did your forecast change?* More data showed the pooled model lost to raw GMP: it carried a regime-dependent average level. GMP's overstatement was stable, so the model now corrects GMP.
+6. *Why a time split / forward-chaining?* Because in use you predict the future from the past; shuffling can let a model peek at the future and flatter it (by about 0.7 points for the pooled model).
+7. *Why ranges that depend on GMP?* Errors are heteroskedastic: typical miss was 6 points for GMPs under 5% and 21 for GMPs of 30%+.
+8. *What would make you distrust the result?* An unverified GMP source, omissions in the supplied lists, one or two regimes, heavy tails, and differences between close methods that were never tested.
+9. *Why not promise ±3 points?* Because the measured noise floor makes it unreachable for most IPOs; the honest claim is a calibrated range and a typical miss no worse than the market's own number.
+10. *What next?* More complete, verified data; forward testing on IPOs listed after the model was fitted; quantile regression or conformal intervals for the unequal spread.
 
 ---
 
 ## 10. Glossary
 
-**Baseline**: a simple method a model must beat. **Bias (statistical)**: systematic error; **variance**: sensitivity to the particular training sample. **Bootstrap**: resampling with replacement to estimate uncertainty.
+**Baseline**: a simple method a model must beat. **Bias (statistical)**: systematic error; **variance**: sensitivity to the training sample. **Bootstrap**: resampling with replacement to estimate uncertainty.
 **Calibration**: whether stated uncertainty matches reality (an "80% range" should contain the truth about 80% of the time). **Confidence interval**: a range for a statistic that reflects sampling noise.
-**Cross-validation**: rotating which data is held out. **Feature**: an input. **Heavy tail**: occasional extreme values that dominate averages. **Heteroskedasticity**: error size depends on the input.
-**Imputation**: filling a missing value. **Leakage**: using information unavailable at prediction time. **MAE**: mean absolute error. **Multicollinearity**: inputs that are strongly related to each other.
-**Out-of-fold**: predicted by a model that did not see that row. **Overfitting**: fitting noise. **Regularisation / shrinkage**: constraining a model (or pulling an estimate toward a prior) to reduce variance.
-**Residual**: actual minus predicted. **Ridge regression**: least squares with a penalty on coefficient size. **Spearman correlation**: correlation of ranks. **Standardisation**: rescale to mean 0, sd 1.
-**Survivorship / selection bias**: the data you have is not representative of the cases you care about. **Underfitting**: too simple to capture the pattern.
+**Cross-validation**: rotating which data is held out. **Feature**: an input. **Forward-chaining**: train on the past, predict the next block, repeat. **Heavy tail**: occasional extreme values that dominate averages.
+**Heteroskedasticity**: error size depends on the input. **Imputation**: filling a missing value. **Leakage**: using information unavailable at prediction time. **MAE**: mean absolute error.
+**Multicollinearity**: inputs strongly related to each other. **Out-of-fold**: predicted by a model that did not see that row. **Overfitting**: fitting noise. **Regime**: a period with different underlying behaviour.
+**Regularisation / shrinkage**: constraining a model (or pulling an estimate toward a prior) to reduce variance. **Residual**: actual minus predicted. **Ridge regression**: least squares with a penalty on coefficient size.
+**Spearman correlation**: correlation of ranks. **Standardisation**: rescale to mean 0, sd 1. **Statistical power**: the chance of detecting a real effect of a given size. **Survivorship / selection bias**: the data you have is not representative of the cases you care about.
+**Underfitting**: too simple to capture the pattern. **Winsorising / capping**: limiting extreme values to a percentile.
 
 ---
 
@@ -443,19 +422,20 @@ First load the data (adapt the paths to your own CSV files):
 ```python
 import pandas as pd, numpy as np
 from ipo import backtest as bt
-raw = bt.combine([pd.read_csv("data/backtest/mainboard_2025.csv"), pd.read_csv("data/backtest/recent_mainboard.csv")])
+raw = bt.combine([pd.read_csv("data/backtest/mainboard_2024.csv"), pd.read_csv("data/backtest/mainboard_2025.csv"),
+                  pd.read_csv("data/backtest/recent_mainboard.csv")])
 df, rep = bt.load(raw)
 sc = bt.score_frame(df)
 ```
 1. **Rank vs value.** On six made-up points, compute Pearson and Spearman by hand, then check with `x.corr(y)` and `bt.spearman(x, y)`. Add one huge outlier and watch which one moves.
 2. **λ sweep.** `for lam in (0.01, 1, 10, 100, 1000): print(lam, bt.fit_gain_model(sc, ridge=lam)["oof"]["mae"])`. Explain the shape (under- vs over-regularised).
-3. **Split design.** Compare `bt.fit_gain_model(sc)` with `bt.fit_gain_model(sc.sample(frac=1, random_state=0).reset_index(drop=True))`. Explain why a similar number does not make shuffling safe.
-4. **Bootstrap by hand.** Resample rows with `rng.integers(0, n, n)`, recompute `spearman(score_raw, listing_gain_pct)` 1000 times, take the 2.5th and 97.5th percentiles. Compare with `bt.corr_ci`.
-5. **Does the forecast really beat GMP?** Change `fit_gain_model` to also return its out-of-fold predictions, then write a paired bootstrap of the *difference in absolute error* against raw GMP on the rows that have GMP. Is the interval clear of zero? (Compare with section 5.8.)
-6. **Count your tries.** Add a new feature (for example the anchor share) to `FORECAST_FEATURES`. Whether or not it "helps", write down how many things you have tried so far and discuss how that changes what you may claim.
-7. **A leakage experiment.** Add a column that is the listing gain plus a little noise as a feature in a scratch copy and fit. The accuracy will look miraculous. Explain exactly why that is invalid and which line of the project prevents it.
-8. **Heteroskedastic ranges.** Compute residual quantiles *separately* for GMP buckets (under 5%, 5-15%, over 15%) and see how much the 80% range should differ.
+3. **Split design.** Compare `bt.fit_gain_model(sc)["oof"]["mae"]` with the same on `sc.sample(frac=1, random_state=0).reset_index(drop=True)`. Then do it for `bt.fit_gmp_model`. Why does shuffling help one model more than the other?
+4. **Bootstrap by hand.** Resample rows with `rng.integers(0, n, n)`, recompute `bt.spearman(score_raw, listing_gain_pct)` 1000 times, take the 2.5th and 97.5th percentiles. Compare with `bt.corr_ci`.
+5. **Does the GMP-anchored forecast really beat raw GMP?** Change `fit_gmp_model` to also return its out-of-fold predictions, then write a paired bootstrap of the *difference in absolute error* against raw GMP. Is the interval clear of zero? (Compare with section 5.8.)
+6. **Regimes.** Fit `fit_gmp_model` on 2024 only and test on 2025-2026, then the reverse. Which parts of the model transfer (the slope? the ranges?) and which do not?
+7. **A leakage experiment.** In a scratch copy, add a column equal to the listing gain plus a little noise as an input and fit. The accuracy will look miraculous. Explain why that is invalid and which line of the project prevents it.
+8. **Count your tries.** Add any new feature and test it. Write down how many things you have tried in total and discuss how that limits what you may claim.
 
 ## 12. Where to read more
 Names to search for: *An Introduction to Statistical Learning* (James, Witten, Hastie, Tibshirani) for ridge, cross-validation and the bias-variance trade-off; *The Elements of Statistical Learning* (Hastie, Tibshirani, Friedman)
-for regularisation in depth; Efron and Tibshirani on the bootstrap; and, for the next step in uncertainty, "conformal prediction" and "quantile regression".
+for regularisation in depth; Efron and Tibshirani on the bootstrap; and, for the next step in uncertainty, "quantile regression" and "conformal prediction". For time-ordered data, search "time series cross-validation" and "backtesting".

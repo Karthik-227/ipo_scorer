@@ -55,9 +55,14 @@ def main() -> int:
     print("\n" + md)
     if a.fit_model:
         try:
-            m = backtest.fit_gain_model(backtest.score_frame(df))
-            print(f"\nForecast model saved to {backtest.save_model(m)}: fitted on {m['n_train']} IPOs; typical miss {m['oof']['mae']:.1f} points, "
-                  f"within +/-3 points {m['oof']['within3']:.0f}% of the time (measured on rows the fit had not seen).")
+            m = backtest.fit_models(backtest.score_frame(df))
+            g = m.get("gmp_model")
+            head = g or m
+            print(f"\nForecast model saved to {backtest.save_model(m)}.")
+            if g:
+                print(f"  GMP-anchored model (used whenever a GMP is entered): fitted on {g['n_train']} IPOs with a GMP; typical miss {g['oof']['mae']:.1f} points, within +/-3 "
+                      f"{g['oof']['within3']:.0f}%, +/-5 {g['oof']['within5']:.0f}%, +/-10 {g['oof']['within10']:.0f}% (out of fold). Raw GMP on the same rows: typical miss {g['baseline_gmp']['mae']:.1f}.")
+            print(f"  Pooled fallback (no GMP): fitted on {m['n_train']} IPOs; typical miss {m['oof']['mae']:.1f} points, within +/-3 {m['oof']['within3']:.0f}% (out of fold).")
         except ValueError as e:
             print(f"\nForecast model NOT saved: {e}", file=sys.stderr)
     if a.out:

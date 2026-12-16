@@ -41,8 +41,8 @@ rules, say how confident it is, and, importantly, **measure it against GMP over 
   allotment, and net profit, with charts and CSV export.
 - **🧪 Backtest**: upload a CSV of past IPOs that you supply and test the scorer against what really happened: rank correlation with a
   confidence interval, comparison with simple baselines (QIB alone, GMP), the newest IPOs held out, and optional weight suggestions that
-  are only called justified if they hold up on those held-out IPOs. It can also fit a **forecast of the listing gain in %** (with an 80% range) and
-  reports how often it lands within ±3, ±5 and ±10 points versus GMP. Nothing is fetched; see [docs/BACKTEST.md](docs/BACKTEST.md).
+  are only called justified if they hold up on those held-out IPOs. It can also fit a **GMP-anchored forecast of the listing gain in %** (with a range that widens for large GMPs) and
+  reports how often it lands within ±3, ±5 and ±10 points versus the raw GMP. Nothing is fetched; see [docs/BACKTEST.md](docs/BACKTEST.md).
 - **📈 Track record**: does the scorer beat GMP? Only decisions locked *before* listing count, so it can't be fitted to hindsight.
 - Optional **💬 chatbot** (needs an Anthropic API key).
 
@@ -122,7 +122,7 @@ What has been verified, and what hasn't (December 2026):
 | Chittorgarh issue/subscription/anchor parsing, Radar, name search | Checked against live pages (mainboard and SME), including the bugs this found |
 | Offer-document rule reader | Built and tested on **one** real RHP. Other companies' layouts may not be recognised; those fields then stay blank rather than wrong |
 | AI document reader and chatbot | Tested only with a scripted fake client. **Never run against the live API** |
-| Backtest harness and % forecast | Unit-tested on synthetic data (including tests that the scorer and the forecast cannot see the answer). A first real run on 124 IPOs found **no reliable evidence that the score predicts listing gains** (rank correlation +0.14, interval −0.05 to +0.31); GMP alone (+0.80) and total subscription alone (+0.64) did far better, and the % forecast lands within ±3 points about 38% of the time. Modest sample, unverified GMP source; see [docs/BACKTEST.md](docs/BACKTEST.md). A ±3-point forecast is **not** promised |
+| Backtest harness and % forecast | Unit-tested on synthetic data (including tests that the scorer and the forecast cannot see the answer). A run on 201 real IPOs (2024-2026) found the scorer only weakly related to listing gains (rank correlation +0.17, interval +0.02 to +0.30), while GMP (+0.83) and total subscription (+0.68) did far better. The GMP-anchored % forecast edges out raw GMP by a small, not-shown-reliable margin (held-out typical miss 7.6 vs 7.9 points) and lands within ±3 points about a quarter to a third of the time. Unverified GMP source; regimes differ; see [docs/BACKTEST.md](docs/BACKTEST.md). A ±3-point forecast is **not** promised |
 | Predictive value of the verdicts | **Unproven.** Weights are judgement. Use *Backtest* and *Track record* to find out |
 | CI workflow | Written but runs for the first time when pushed |
 

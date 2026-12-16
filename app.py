@@ -327,12 +327,27 @@ with t_quick:
             else:
                 st.markdown(f"<span style='font-size:2rem;font-weight:700'>{fcast['point']:+.0f}%</span> &nbsp; "
                             f"<span style='opacity:.75'>likely range {fcast['low']:+.0f}% to {fcast['high']:+.0f}% (about 8 times in 10)</span>", unsafe_allow_html=True)
+                gmp_in = ss.ipo.get("gmp_pct")
+                if gmp_in is not None and fcast["needs_gmp"]:
+                    m1, m2 = st.columns(2)
+                    m1.metric("GMP you entered", f"{gmp_in:+.0f}%")
+                    m2.metric("Our forecast", f"{fcast['point']:+.0f}%", f"{fcast['point'] - gmp_in:+.0f} points vs GMP", delta_color="off")
+                    gb_ = fcast.get("gmp_bias")
+                    st.caption(f"The forecast gives GMP about {fcast['gmp_credit']:.1f} points of credit per point of GMP"
+                               + (f", because on past IPOs the grey market overstated gains by {gb_['mean_overstatement_pts']:+.1f} points on average." if gb_ else ".")
+                               + " A GMP taken closer to listing than the last bidding day can be more accurate than that allows for. Compare the two, and lean on the fresher GMP if you trust its source.")
+                if fcast.get("capped"):
+                    st.warning("This IPO is unusual compared with the ones the model learned from. Capped to the typical range: " + ", ".join(fcast["capped"]) + ". The forecast is less certain than usual.")
                 a, b0, g0 = fcast["accuracy"], fcast["baseline_mean"], fcast.get("baseline_gmp")
                 st.caption(f"Fitted on {fcast['n_train']} past IPOs. On those, its typical miss was {a['mae']:.1f} points; it landed within ±3 points {a['within3']:.0f}% of the time "
                            f"(±5: {a['within5']:.0f}%, ±10: {a['within10']:.0f}%). Just guessing the average would miss by {b0['mae']:.1f}"
                            + (f"; GMP alone by {g0['mae']:.1f}." if g0 else "."))
+                if fcast.get("path") == "gmp":
+                    st.caption(f"The range comes from past IPOs whose GMP was {fcast['range_bucket']}: bigger GMPs have bigger misses, so they get wider ranges.")
+                elif fcast["needs_gmp"]:
+                    st.caption("Fallback estimate (no GMP entered): much less reliable than the GMP-based forecast.")
                 if fcast["needs_gmp"] and fcast["gmp_missing"]:
-                    st.warning("No GMP entered. The track record above was measured on IPOs that HAD a GMP; without it this forecast is much less reliable. Enter the last-day GMP (as % of the issue price) in the GMP box.")
+                    st.warning("No GMP entered, so this is the fallback estimate, which is much less reliable than the GMP-based forecast (GMP alone beat it on past IPOs). Enter the last-day GMP (as % of the issue price) in the GMP box.")
                 if fcast.get("gmp_bias") and fcast["needs_gmp"] and not fcast["gmp_missing"]:
                     gb = fcast["gmp_bias"]
                     st.caption(f"On the {gb['n']} past IPOs with a GMP, the grey-market premium overstated the real listing gain by {gb['mean_overstatement_pts']:+.1f} points on average; the forecast already allows for that.")
@@ -1049,7 +1064,8 @@ with t_bt:
         st.markdown("#### Forecast of the listing gain in %")
         fcr = res_bt.get("forecast")
         if fcr:
-            rows_ = [("Forecast model", fcr["model"]), ("Just predict the average gain", fcr["mean_only"])] + ([("GMP as the forecast", fcr["gmp"])] if fcr.get("gmp") else [])
+            gmf_ = fcr.get("gmp_model")
+            rows_ = ([("GMP-anchored forecast", gmf_["model"]), ("Raw GMP (same IPOs)", gmf_["gmp_raw"])] if gmf_ else []) + [("Pooled fallback (no GMP)", fcr["model"]), ("Just predict the average gain", fcr["mean_only"])] + ([("GMP as the forecast (all IPOs with one)", fcr["gmp"])] if fcr.get("gmp") else [])
             st.dataframe(pd.DataFrame([{"method": n_, "IPOs": a_["n"], "typical miss (pts)": round(a_["mae"], 1), "within ±3": f"{a_['within3']:.0f}%",
                                         "within ±5": f"{a_['within5']:.0f}%", "within ±10": f"{a_['within10']:.0f}%"} for n_, a_ in rows_]), hide_index=True, width="stretch")
             st.caption(f"Fitted on the oldest {fcr['train_n']} IPOs and measured on the newest {fcr['test_n']}. Listing gains in this file vary with a standard deviation of "
@@ -1058,10 +1074,12 @@ with t_bt:
             st.caption(f"Needs at least {backtest.MIN_ROWS_TO_FIT} IPOs to fit a forecast (and some left over to test it).")
         if res_bt["n"] >= backtest.MIN_ROWS_TO_FIT and st.button("Fit the forecast on this whole file and use it in Quick check"):
             try:
-                mdl = backtest.fit_gain_model(sc_bt)
+                mdl = backtest.fit_models(sc_bt)
                 backtest.save_model(mdl)
-                st.success(f"Saved. Fitted on {mdl['n_train']} IPOs; typical miss {mdl['oof']['mae']:.1f} points, within ±3 points {mdl['oof']['within3']:.0f}% of the time "
-                           f"(measured on rows the fit had not seen). Reload the page to see the forecast in Quick check.")
+                gmod = mdl.get("gmp_model")
+                st.success((f"Saved. GMP-anchored model (used whenever a GMP is entered): {gmod['n_train']} IPOs, typical miss {gmod['oof']['mae']:.1f} points, within ±3 {gmod['oof']['within3']:.0f}% "
+                            f"(raw GMP: {gmod['baseline_gmp']['mae']:.1f}). " if gmod else "No GMP column with enough rows, so only the pooled fallback was fitted. ")
+                           + f"Pooled fallback: {mdl['n_train']} IPOs, typical miss {mdl['oof']['mae']:.1f}. All measured on rows the fit had not seen. Reload the page to see it in Quick check.")
             except ValueError as e:
                 st.error(str(e))
         st.download_button("Download this report (.md)", backtest.to_markdown(res_bt, rep_bt).encode("utf-8"), "backtest_report.md", "text/markdown")

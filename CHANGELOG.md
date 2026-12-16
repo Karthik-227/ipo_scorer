@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **GMP-anchored forecast** (headline model, used whenever a GMP is entered): a straight-line correction of GMP plus total subscription, with 80% ranges measured separately for each GMP size. The pooled ridge model is now only a labelled fallback when no GMP is entered. Prompted by 201 real IPOs (2024-2026): the pooled model had been worse than raw GMP once a hotter regime was included.
+- Inputs are capped to the range seen in training, and the app notes when it capped something; the Quick check card shows your GMP beside the forecast.
+- Issue-size column headers such as "Issue Size (Rs Cr)" are now recognised by the importer.
+
 - **Backtest** (`ipo/backtest.py`, `scripts/backtest.py`, 🧪 tab, `docs/BACKTEST.md`): test the scorer on a CSV of past IPOs you supply. Scores each IPO at
   "bidding closed, before listing" using only pre-listing columns; reports rank correlation with a bootstrap interval, baselines (QIB alone, GMP, base rate),
   a held-out newest-IPOs test, and optional weight suggestions that are only called justified if they hold up out of sample. Nothing is fetched.
