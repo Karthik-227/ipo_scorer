@@ -1,0 +1,38 @@
+# --- Local user data: never commit (saved IPOs, decisions, ledger, caches, custom config)
+data/*
+!data/README.md
+!data/marquee_extra.example.txt
+
+# --- Secrets
+.env
+.env.*
+*.key
+.streamlit/secrets.toml
+
+# --- Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+*.egg-info/
+build/
+dist/
+
+# --- Tests / tooling
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# --- Editors / OS
+.vscode/
+.idea/
+.claude/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# --- Downloaded documents (offer documents are held in memory by the app, but never commit any you save by hand)
+*.pdf

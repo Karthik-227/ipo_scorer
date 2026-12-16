@@ -1,0 +1,8 @@
+# Runtime dependencies. Developed and tested with Python 3.14 and Streamlit 1.68.
+streamlit>=1.68
+anthropic>=0.40        # optional features only (chat, AI document reading); the app runs without an API key
+requests>=2.31
+beautifulsoup4>=4.12
+pypdf>=4.0
+pandas>=2.0
+plotly>=5.20

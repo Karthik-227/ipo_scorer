@@ -1,0 +1,5 @@
+# Extra institutions to treat as "marquee" anchor investors, one name per line.
+# Copy this file to marquee_extra.txt (same folder). Lines starting with # are ignored.
+# Matching is case-insensitive and looks at the investor name and its group entity.
+# Example:
+# Some Pension Fund Of Interest
