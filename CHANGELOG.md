@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **Backtest** (`ipo/backtest.py`, `scripts/backtest.py`, 🧪 tab, `docs/BACKTEST.md`): test the scorer on a CSV of past IPOs you supply. Scores each IPO at
+  "bidding closed, before listing" using only pre-listing columns; reports rank correlation with a bootstrap interval, baselines (QIB alone, GMP, base rate),
+  a held-out newest-IPOs test, and optional weight suggestions that are only called justified if they hold up out of sample. Nothing is fetched.
+- Docs: separate PowerShell and bash install commands.
+- Fix: CLI output no longer crashes on Windows consoles that cannot print arrows.
+
 ## 0.1.0: 2026-12-16
 
 First public version.

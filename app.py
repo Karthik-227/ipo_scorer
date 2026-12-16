@@ -3,12 +3,13 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
+from pathlib import Path
 
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-from ipo import buzz, ledger, market, news, pipeline, prospectus, radar, report, search, sources, store
+from ipo import backtest, buzz, ledger, market, news, pipeline, prospectus, radar, report, search, sources, store
 from ipo.chat import ChatAgent, next_questions
 from ipo.config import DEFAULT_CONFIG, load_config, save_config, DATA_DIR
 from ipo.llm import get_client, model_name
@@ -202,8 +203,8 @@ def show_applied(upd: dict, notes=None):
 # ------------------------------------------------------------------ tabs
 QUICK_FIELDS = ["industry_view", "moat_view", "mgmt_view", "peer_median_pe", "gmp_pct"]
 FLAG_ICON = {"hard": "⛔", "soft": "⚠️", "info": "ℹ️"}
-t_quick, t_radar, t_score, t_inputs, t_chat, t_fetch, t_my, t_track = st.tabs(
-    ["⚡ Quick check", "📡 IPO Radar", "📊 Scorecard", "📝 Inputs", "💬 Chat", "🔌 Auto-fetch", "💼 My IPOs", "📈 Track record"])
+t_quick, t_radar, t_score, t_inputs, t_chat, t_fetch, t_my, t_bt, t_track = st.tabs(
+    ["⚡ Quick check", "📡 IPO Radar", "📊 Scorecard", "📝 Inputs", "💬 Chat", "🔌 Auto-fetch", "💼 My IPOs", "🧪 Backtest", "📈 Track record"])
 
 
 def start_analysis(url: str, use_docs: bool = False):
@@ -919,6 +920,92 @@ with t_my:
             store.delete_my_ipo(choice)
             ss.my_msg = f"Deleted {choice}."
             st.rerun()
+
+# ============================== Backtest
+with t_bt:
+    st.subheader("Backtest on past IPOs")
+    st.caption("Upload a CSV of past IPOs that you got from a source you are entitled to use. Nothing is fetched from the internet. "
+               "Each IPO is scored as of “bidding closed, before listing” using only pre-listing columns; the listing price and gain are used only to check the score.")
+    tpl = Path(__file__).parent / "docs" / "backtest_template.csv"
+    if tpl.exists():
+        st.download_button("Download the CSV template (3 made-up rows)", tpl.read_bytes(), "backtest_template.csv", "text/csv")
+    up = st.file_uploader("CSV of past IPOs", type=["csv"], key="bt_csv")
+    if up is not None:
+        try:
+            raw_bt = pd.read_csv(up, sep=None, engine="python", encoding="utf-8-sig", encoding_errors="replace")
+        except Exception as e:
+            raw_bt = None
+            st.error(f"Could not read that file as a CSV: {e}")
+        if raw_bt is not None:
+            st.caption(f"{len(raw_bt):,} rows, {len(raw_bt.columns)} columns")
+            auto = backtest.detect_mapping(raw_bt.columns)
+            opts = ["— none —"] + list(raw_bt.columns)
+            chosen = {}
+            with st.expander("Column mapping: check it before running", expanded=not {"issue_price", "listing_price"} <= set(auto) and "listing_gain_pct" not in auto):
+                st.caption("Detected automatically. Fix anything wrong. You need either a listing-gain column, or both issue price and listing price.")
+                mc = st.columns(3)
+                for i, canon in enumerate(backtest.ALIASES):
+                    kind = "answer key" if canon in backtest.ANSWER_KEY else ("id" if canon in ("name", "listing_date", "board") else "input")
+                    pick = mc[i % 3].selectbox(f"{canon} ({kind})", opts, index=opts.index(auto[canon]) if canon in auto else 0, key=f"bt_map_{canon}")
+                    if pick != "— none —":
+                        chosen[canon] = pick
+            o1, o2, o3 = st.columns(3)
+            inc_sme = o1.checkbox("Include SME IPOs", value=False, help="Off by default: mainboard only.")
+            tfrac = o2.slider("Share of the oldest IPOs used for learning", 0.4, 0.8, 0.6, 0.05, help="The rest (the newest) is held out and never used to tune anything.")
+            do_tune = o3.checkbox("Also suggest weight changes", value=False, help="Learned on the older IPOs only, then checked on the newer ones. Never applied automatically.")
+            if st.button("▶ Run backtest", type="primary"):
+                try:
+                    with st.spinner("Scoring every IPO…"):
+                        df_bt, rep_bt = backtest.load(raw_bt, chosen, include_sme=inc_sme)
+                        if len(df_bt) < 8:
+                            raise ValueError(f"Only {len(df_bt)} usable IPOs after filtering; need at least 8.")
+                        sc_bt = backtest.score_frame(df_bt)
+                        ss.bt_result = (backtest.evaluate(sc_bt, train_frac=tfrac, tune=do_tune), rep_bt, sc_bt)
+                except ValueError as e:
+                    ss.bt_result = None
+                    st.error(str(e))
+    if ss.get("bt_result"):
+        res_bt, rep_bt, sc_bt = ss.bt_result
+        st.markdown("#### Conclusions")
+        for t_ in res_bt["verdict_text"]:
+            st.markdown(f"- {t_}")
+        for n_ in rep_bt.notes:
+            st.warning(n_)
+        m_ = st.columns(5)
+        m_[0].metric("IPOs scored", res_bt["n"])
+        m_[1].metric("Score vs gain (rank corr)", "—" if res_bt["rank_corr"] is None else f"{res_bt['rank_corr']:+.2f}",
+                     None if not res_bt["rank_corr_ci"] else f"95%: {res_bt['rank_corr_ci'][0]:+.2f} to {res_bt['rank_corr_ci'][1]:+.2f}", delta_color="off")
+        m_[2].metric("Newest, held out", "—" if res_bt["test"].get("rank_corr") is None else f"{res_bt['test']['rank_corr']:+.2f}", f"n={res_bt['test']['n']}", delta_color="off")
+        m_[3].metric("Avg listing gain (all)", "—" if not res_bt["base_rate"]["n"] else f"{res_bt['base_rate']['mean_gain']:+.1f}%")
+        m_[4].metric("Gained at all", "—" if not res_bt["base_rate"]["n"] else f"{res_bt['base_rate']['pct_positive']:.0f}%")
+        if res_bt["avg_coverage"] is not None and res_bt["avg_coverage"] < 0.5:
+            st.caption(f"Data coverage averages {res_bt['avg_coverage']:.0%}: historical files usually lack GMP, buzz and your own views, so the scorer runs on less than it has live.")
+        b1, b2 = st.columns(2)
+        with b1:
+            st.markdown("**Listing gain by score bucket**")
+            st.dataframe(res_bt["buckets"], hide_index=True, width="stretch") if not res_bt["buckets"].empty else st.caption("Not enough data.")
+        with b2:
+            st.markdown("**Versus simple baselines** (rank correlation with listing gain)")
+            st.dataframe(res_bt["baselines"], hide_index=True, width="stretch") if not res_bt["baselines"].empty else st.caption("Not enough data.")
+        if not res_bt["verdicts"].empty:
+            st.markdown("**Listing gain by the app's verdict**")
+            st.dataframe(res_bt["verdicts"], hide_index=True, width="stretch")
+        pts = sc_bt.dropna(subset=["score_raw", "listing_gain_pct"])
+        if len(pts):
+            fig = go.Figure(go.Scatter(x=pts["score_raw"], y=pts["listing_gain_pct"], mode="markers", text=pts["name"], marker=dict(size=7, color="#4c78a8", opacity=0.7),
+                                       hovertemplate="%{text}<br>score %{x:.0f} → %{y:+.1f}%<extra></extra>"))
+            fig.add_hline(y=0, line_dash="dot", line_color="#888")
+            fig.update_layout(title="Score vs actual listing gain", xaxis_title="Listing-view score (from the data in the file)", yaxis_title="Listing gain %", height=340,
+                              margin=dict(l=0, r=0, t=40, b=0), plot_bgcolor="rgba(0,0,0,0)")
+            st.plotly_chart(fig, width="stretch")
+        if "tuning" in res_bt:
+            tu = res_bt["tuning"]
+            st.markdown("#### Suggested weight changes (not applied)")
+            st.markdown(f"Held-out rank correlation: defaults **{tu['test_corr_default']:+.2f}** → suggested **{tu['test_corr_suggested']:+.2f}**. "
+                        + ("✅ This held up on the newest IPOs." if tu["justified"] else "❌ **Not clearly better on the newest IPOs: do not adopt.**"))
+            st.dataframe(pd.DataFrame({"category": list(tu["defaults"]), "default": list(tu["defaults"].values()), "suggested": list(tu["suggested"].values())}), hide_index=True, width="stretch")
+            st.caption("To try them, enter the suggested numbers in the sidebar's Weights & thresholds panel (listing view). Re-run later on new data before trusting them.")
+        st.download_button("Download this report (.md)", backtest.to_markdown(res_bt, rep_bt).encode("utf-8"), "backtest_report.md", "text/markdown")
 
 # ============================== Track record
 with t_track:

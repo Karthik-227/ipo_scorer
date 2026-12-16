@@ -3,6 +3,10 @@ data/*
 !data/README.md
 !data/marquee_extra.example.txt
 
+# --- Your own backtest files and reports (third-party / personal data)
+/*.csv
+/backtest_report*.md
+
 # --- Secrets
 .env
 .env.*

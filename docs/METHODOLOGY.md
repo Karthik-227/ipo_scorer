@@ -132,6 +132,8 @@ least three real opinions; attention is a log-scaled count of recent headlines. 
 
 - **Track record**: compares the rank-correlation of the listing score with real listing gains against GMP's, hit rate of
   APPLY calls, and average gain of APPLY vs AVOID calls. Fewer than 8 results is flagged as anecdotal.
+- **Backtest** ([BACKTEST.md](BACKTEST.md)): the same scorer run on a CSV of past IPOs, scored as of "bidding closed, before listing", compared with
+  baselines and validated on held-out newest IPOs. No real-data result is published yet.
 - **My IPOs**: your own ledger (mainboard only). Listing gain % = (listing price ÷ issue price − 1) × 100; net profit =
   shares allotted × (sell price − issue price) − charges, before income tax. The app gives a verdict and score, not a percentage
   forecast, so "predicted %" in the ledger is your own forecast (pre-filled from GMP).

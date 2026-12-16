@@ -1,0 +1,4 @@
+name,listing_date,board,issue_price,listing_price,listing_day_close,qib_x,nii_x,retail_x,total_x,issue_size_cr,fresh_issue_cr,ofs_cr,anchor_marquee_share,ipo_pe,peer_median_pe,roce,ebitda_margin,debt_equity,pat_cagr_3y,rev_cagr_3y,gmp_pct,nifty_30d_return,india_vix
+Example Co A (FAKE),05-Jan-2024,Mainboard,100,128,131,85.2,40.1,9.5,45.0,1200,800,400,62,28,35,22.5,18.0,0.4,30,22,25,2.1,13.5
+Example Co B (FAKE),19-Feb-2024,Mainboard,250,240,232,1.4,0.8,1.9,1.5,800,0,800,10,60,30,9.0,12.0,1.8,8,6,-3,-1.2,16.0
+Example Co C (FAKE),11-Mar-2024,Mainboard,420,465,450,12.0,6.3,4.0,8.0,2500,1000,1500,40,35,33,17.0,21.0,0.7,18,15,10,0.5,14.8

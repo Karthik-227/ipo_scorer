@@ -39,6 +39,9 @@ rules, say how confident it is, and, importantly, **measure it against GMP over 
 - **🔎 Name search** over ~3,400 IPOs on Chittorgarh. Links from other sites are never opened, only the name in them is read.
 - **💼 My IPOs**: a personal ledger (mainboard only) of IPOs you applied to on the app's verdict: predicted vs actual listing gain,
   allotment, and net profit, with charts and CSV export.
+- **🧪 Backtest**: upload a CSV of past IPOs that you supply and test the scorer against what really happened: rank correlation with a
+  confidence interval, comparison with simple baselines (QIB alone, GMP), the newest IPOs held out, and optional weight suggestions that
+  are only called justified if they hold up on those held-out IPOs. Nothing is fetched; see [docs/BACKTEST.md](docs/BACKTEST.md).
 - **📈 Track record**: does the scorer beat GMP? Only decisions locked *before* listing count, so it can't be fitted to hindsight.
 - Optional **💬 chatbot** (needs an Anthropic API key).
 
@@ -102,6 +105,7 @@ No API key is needed for any of the above. Set `ANTHROPIC_API_KEY` only if you w
 |---|---|
 | [docs/USAGE.md](docs/USAGE.md) | Install, run, how to read the result, My IPOs, troubleshooting |
 | [docs/METHODOLOGY.md](docs/METHODOLOGY.md) | Exact weights, thresholds, red-flag rules, confidence shrinkage, how verdicts are combined |
+| [docs/BACKTEST.md](docs/BACKTEST.md) | CSV format, how the backtest avoids hindsight, how to read it, its limits |
 | [docs/DATA_SOURCES.md](docs/DATA_SOURCES.md) | Every site the app reads, how often, what it never touches, what leaves your machine |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Module map, data flow, design rules |
 | [CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECURITY.md) · [CHANGELOG.md](CHANGELOG.md) | Contributing, reporting problems, history |
@@ -116,7 +120,8 @@ What has been verified, and what hasn't (December 2026):
 | Chittorgarh issue/subscription/anchor parsing, Radar, name search | Checked against live pages (mainboard and SME), including the bugs this found |
 | Offer-document rule reader | Built and tested on **one** real RHP. Other companies' layouts may not be recognised; those fields then stay blank rather than wrong |
 | AI document reader and chatbot | Tested only with a scripted fake client. **Never run against the live API** |
-| Predictive value of the verdicts | **Unproven.** Weights are judgement. Use *Track record* to find out |
+| Backtest harness | Unit-tested on synthetic data (including a test that the scorer cannot see the answer). **No real-data backtest has been run yet**: you supply the data |
+| Predictive value of the verdicts | **Unproven.** Weights are judgement. Use *Backtest* and *Track record* to find out |
 | CI workflow | Written but runs for the first time when pushed |
 
 Other limits: it depends on Chittorgarh's page layout and an unofficial Yahoo endpoint (parsers fail soft); GMP is entered by

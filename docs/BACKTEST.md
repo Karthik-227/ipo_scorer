@@ -1,0 +1,101 @@
+# Backtesting the scorer
+
+The *Backtest* tab (and `scripts/backtest.py`) test the scorer against what actually happened to past IPOs. You supply the data
+as a CSV; **nothing is fetched from the internet**.
+
+> **Status.** The harness is tested, but **no real-data backtest has been published for this project yet**. Every number shown
+> in this document comes from made-up (synthetic) data, to demonstrate the output format. Do not read them as results.
+
+## What you need
+
+A CSV with one row per past IPO. It must contain **what happened** and, ideally, **what was known before listing**.
+
+| Needed | Columns (any one of the spellings in `ipo/backtest.py → ALIASES` is detected) |
+|---|---|
+| **What happened** (answer key): either of | a listing-gain column (`listing_gain_pct`, "Listing Gain", …) **or** both `issue_price` and `listing_price` (the listing-day open) |
+| Helpful for the order | `listing_date` (so the newest IPOs can be held out), `name`, `board` or "Listing At" (to keep mainboard only) |
+| **Known before listing** (inputs to the scorer) | `qib_x`, `nii_x`, `retail_x` (final subscription, times), `anchor_marquee_share`, `issue_size_cr`, `fresh_issue_cr`, `ofs_cr`, `ipo_pe`, `peer_median_pe`, `roce`, `ebitda_margin`, `debt_equity`, `pat_cagr_3y`, `rev_cagr_3y`, `gmp_pct`, `nifty_30d_return`, `india_vix`, `post_issue_promoter_holding`, `promoter_sell_pct` |
+| Baseline only | `total_x` (overall subscription), `listing_day_close` |
+
+Every input column is optional; the more you have, the more of the scorer is exercised. Numbers may carry `₹`, `,`, `%`, `x`; a range
+like `512 to 539` is read as its upper end; `NA`, `-` and blanks are treated as missing. A ready-made header with three made-up rows is in
+[`backtest_template.csv`](backtest_template.csv).
+
+**Where to get the data** is up to you. Options include exchange downloads, your own records, or an export you have a right to use.
+Check what columns your source provides and what its terms allow. Do **not** use a method that works around a site's login, paywall or
+terms. (This project deliberately does not scrape historical data, for that reason.)
+
+### Keep hindsight out of the inputs
+The harness never gives the scorer the listing price, listing-day close or listing gain. But **you** must make sure every *input* column
+was knowable before the stock listed. For example, use *final* subscription (known when bidding closes), not later restated figures, and
+use GMP as it was before listing.
+
+## Running it
+
+**In the app:** open **🧪 Backtest**, upload the CSV, check the column mapping, press **▶ Run backtest**.
+
+**From a terminal:**
+
+```powershell
+python scripts/backtest.py my_ipos.csv
+python scripts/backtest.py my_ipos.csv --tune --out report.md
+python scripts/backtest.py my_ipos.csv --map qib_x="QIB Subs" --map listing_price="Day-1 Open"
+```
+
+Options: `--include-sme` (default is mainboard only), `--train-frac 0.6`, `--tune`, `--out FILE.md`.
+
+## What it does
+
+1. **Maps** your columns to the scorer's fields.
+2. **Scores each IPO at the decision point** "bidding closed, before listing" (subscription is treated as final), exactly as the live
+   app would with the same inputs. Inputs missing from your file stay missing; they are never guessed. The headline predictor is the
+   listing-view **raw score** built from the data present (before the confidence adjustment), so IPOs with more data are not mechanically
+   pushed toward neutral.
+3. **Compares the score with the actual listing gain** using rank (Spearman) correlation, with a 95% bootstrap interval.
+4. **Compares against baselines**: QIB subscription alone, total/NII/retail alone, GMP alone, anchor share alone, and the "every IPO"
+   base rate. A paired bootstrap says whether the scorer reliably beats or trails QIB alone.
+5. **Holds out the newest IPOs** (default: the newest 40%). Nothing is tuned on them.
+6. **Optionally suggests weight changes** (`--tune`): a coordinate search over the listing-view category weights on the **older** IPOs
+   only, pulled halfway back toward the defaults to limit overfitting, then checked on the held-out IPOs. The suggestion is reported as
+   *justified* only if it beats the defaults on the held-out IPOs with an interval that excludes zero. **It is never applied
+   automatically.**
+
+## Reading the result
+
+The report ends every section with plain-words conclusions, deliberately conservative:
+
+- **Fewer than 30 IPOs** → "far too few to conclude anything".
+- **Interval includes zero** → "no reliable evidence that the score predicts listing gains on this data".
+- **Interval excludes zero (positive)** → "ranks listing gains better than chance", with the explicit note that this is *not* proof of
+  profit.
+- **Interval negative** → the scorer pointed the wrong way on this data.
+- **QIB alone is as good** → the extra complexity is not earning its keep. (On the synthetic demo below, where gains are *built* to depend
+  on QIB, the harness correctly reports that QIB alone beats the scorer.)
+
+### Example output (SYNTHETIC data, not a real result)
+
+```
+Score vs listing gain: rank correlation +0.50 (95% interval +0.36 to +0.62). The interval excludes zero ...
+Versus simply ranking by QIB subscription: the scorer is reliably worse.
+On the newest 45 IPOs (held out, nothing tuned on them): rank correlation +0.44.
+Suggested weights held up on the held-out IPOs and are reasonable to try.
+
+| bucket  | score_range | n  | mean_gain | pct_positive |
+| Lowest  | 12-47       | 38 | -6.26     | 28.9         |
+| Middle  | 48-63       | 37 | 4.11      | 48.6         |
+| Highest | 64-95       | 37 | 9.33      | 78.4         |
+```
+
+## Limits you must keep in mind
+
+- **Listing gain is not profit.** Allotment is uncertain, fees and tax apply, and you may not sell at the open. *My IPOs* measures your
+  actual profit.
+- **Historical files rarely have GMP, buzz or your own judgement,** so the scorer runs on much less than it has live. A weak backtest may
+  say more about the missing data than about the scorer; a strong one says nothing about the parts it could not see.
+- **Small samples and many comparisons.** With a few dozen IPOs the intervals are wide, and trying many settings will find "patterns" in
+  noise. The held-out test and the "justified" rule exist for this reason, but they do not make a small sample large. Re-test any adopted
+  weights on **new** IPOs.
+- **Regime changes.** A hot or cold market shifts every listing gain; a model that learned one regime can fail in the next.
+- **Survivorship and selection.** If your file leaves out withdrawn or unusual IPOs, or only covers some years, results are biased.
+- **A backtest describes the past.** It cannot promise anything about the next IPO. This is a research aid, not investment advice
+  (see [DISCLAIMER.md](../DISCLAIMER.md)).
