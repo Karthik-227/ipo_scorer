@@ -106,10 +106,27 @@ def to_num(x) -> float:
     return -abs(v) if neg else v
 
 
-def to_date(x):
+_SLASH = re.compile(r"^\s*(\d{1,2})[/.-](\d{1,2})[/.-](\d{2,4})")
+
+
+def date_order(values) -> str:
+    """'dmy' or 'mdy' for a column of numeric dates like 10/5/2026, decided by the column as a whole: any value whose first number is above 12 can only be day-first,
+    any whose second number is above 12 can only be month-first. With no evidence either way, Indian day-first is assumed."""
+    first = second = 0
+    for v in values:
+        m = _SLASH.match(str(v))
+        if m:
+            first += int(m.group(1)) > 12
+            second += int(m.group(2)) > 12
+    return "mdy" if second > first else "dmy"
+
+
+def to_date(x, order: str = "dmy"):
     s = re.sub(r"(?<=\d{4})\s*[A-Za-z]+$", "", str(x).strip())  # 'Wed, Dec 24, 2026 T' / '18-Dec-2026T'
     if re.match(r"^\d{4}-\d{2}-\d{2}", s):  # ISO dates are unambiguous: never read them day-first
         return pd.to_datetime(s[:10], format="%Y-%m-%d", errors="coerce")
+    if _SLASH.match(s):
+        return pd.to_datetime(s, errors="coerce", dayfirst=(order == "dmy"))
     return pd.to_datetime(s, errors="coerce", dayfirst=True)
 
 
@@ -142,7 +159,8 @@ def load(raw: pd.DataFrame, mapping: dict | None = None, include_sme: bool = Fal
             if canon == "name" or canon == "board":
                 df[canon] = col.astype(str)
             elif canon == "listing_date":
-                df[canon] = col.map(to_date)
+                order = date_order(col)
+                df[canon] = col.map(lambda v: to_date(v, order))
             else:
                 df[canon] = col.map(to_num)
     if "name" not in df:
@@ -702,6 +720,144 @@ def load_model(path: Path | None = None) -> dict | None:
     except (OSError, ValueError):
         return None
     return m if m and m.get("version") == 1 and m.get("features") else None
+
+
+# ---------------------------------------------------------------------------------------------- "does this extra factor really help?"
+# Each candidate is added, alone, to the GMP + subscription line and judged on data the fit never saw, two ways: repeated random 5-fold, and forward-chaining
+# (fit on the older IPOs, predict the next one). A factor is only called helpful when the forward gain's 95% bootstrap interval is entirely on the good side.
+def _derived(df: pd.DataFrame) -> pd.DataFrame:
+    d = df.copy()
+    if "issue_size_cr" in d:
+        d["log_size"] = np.log(d["issue_size_cr"].where(d["issue_size_cr"] > 0))
+    if {"ofs_cr", "fresh_issue_cr"} <= set(d):
+        d["ofs_share"] = d["ofs_cr"] / (d["ofs_cr"] + d["fresh_issue_cr"])
+    if "ipo_pe" in d:
+        d["log_pe"] = np.log(d["ipo_pe"].where(d["ipo_pe"] > 0))
+    if "listing_date" in d:
+        d["weekday"] = d["listing_date"].dt.dayofweek
+        known = d[d["listing_gain_pct"].notna() & d["listing_date"].notna()]
+        d["market_mood"] = _market_mood(d["listing_date"], known["listing_date"], known["listing_gain_pct"])
+        d["crowding"] = [int(((d["listing_date"] - t).abs() <= pd.Timedelta(days=3)).sum()) - 1 if pd.notna(t) else np.nan for t in d["listing_date"]]
+    return d
+
+
+def _market_mood(dates, ref_dates, ref_gains, days: int = 45, min_n: int = 3) -> np.ndarray:
+    """Average listing gain of the IPOs that listed in the `days` days BEFORE each date (so it is known at the time); NaN if fewer than `min_n`."""
+    rd, rg = pd.to_datetime(pd.Series(list(ref_dates))).to_numpy(), np.asarray(list(ref_gains), float)
+    out = []
+    for t in pd.to_datetime(pd.Series(list(dates))):
+        k = (rd < np.datetime64(t)) & (rd >= np.datetime64(t - pd.Timedelta(days=days))) if pd.notna(t) else np.zeros(len(rd), bool)
+        out.append(float(rg[k].mean()) if k.sum() >= min_n else np.nan)
+    return np.array(out, float)
+
+
+FACTOR_CANDIDATES = ["market_mood", "log_size", "ofs_share", "anchor_marquee_share", "log_pe", "roce", "rev_cagr_3y", "pat_cagr_3y", "ebitda_margin", "debt_equity",
+                     "post_issue_promoter_holding", "promoter_sell_pct", "nifty_30d_return", "india_vix", "crowding", "weekday"]
+
+
+def _line_design(d: pd.DataFrame, extras: list[str], tr: pd.DataFrame) -> np.ndarray:
+    g_lo, g_hi = tr["gmp_pct"].quantile(0.01), tr["gmp_pct"].quantile(0.99)
+    lt_tr = np.log1p(tr["total_x"].clip(lower=0))
+    lt = np.log1p(d["total_x"].fillna(tr["total_x"].median()).clip(lower=0)).clip(lt_tr.quantile(0.05), lt_tr.quantile(0.95))
+    cols = [np.ones(len(d)), d["gmp_pct"].clip(g_lo, g_hi).to_numpy(), lt.to_numpy()]
+    for e in extras:
+        lo, hi = tr[e].quantile(0.05), tr[e].quantile(0.95)
+        c = tr[e].clip(lo, hi)
+        cols.append(((d[e].clip(lo, hi).fillna(c.mean()) - c.mean()) / (c.std() or 1.0)).to_numpy())
+    return np.column_stack(cols)
+
+
+def _line_fit_predict(tr: pd.DataFrame, te: pd.DataFrame, extras: list[str], lam: float) -> np.ndarray:
+    X = _line_design(tr, extras, tr)
+    pen = np.zeros(X.shape[1])
+    pen[3:] = lam  # the intercept, GMP and subscription are free; every extra factor must earn its weight
+    beta = np.linalg.solve(X.T @ X + np.diag(pen), X.T @ tr["listing_gain_pct"].to_numpy())
+    return _line_design(te, extras, tr) @ beta
+
+
+def factor_test(df: pd.DataFrame, factors: list[str] | None = None, lam: float = 20.0, reps: int = 20, start: int = 100, seed: int = 0) -> pd.DataFrame:
+    """One row per candidate factor: coverage, how much it changes the typical miss (negative = better) under random 5-fold and under forward-chaining, a 95%
+    bootstrap interval for the forward change, and a verdict. Needs gmp_pct, total_x and listing_gain_pct; listing_date enables the date-based factors."""
+    need = {"gmp_pct", "total_x", "listing_gain_pct"}
+    if not need <= set(df.columns):
+        raise ValueError("Factor testing needs GMP, total subscription and the listing gain in the data.")
+    d = _derived(df)
+    if "listing_date" in d:
+        d = d.sort_values("listing_date")
+    g = d[d["gmp_pct"].notna() & d["listing_gain_pct"].notna()].reset_index(drop=True)
+    if len(g) < max(MIN_ROWS_TO_FIT, start // 2):
+        raise ValueError(f"Need more IPOs with a GMP and a known gain (have {len(g)}).")
+    start = min(start, len(g) - 20)
+    y = g["listing_gain_pct"].to_numpy()
+    rng = np.random.default_rng(seed)
+    perms = [rng.permutation(len(g)) for _ in range(reps)]
+
+    def cv_err(ex):
+        errs = []
+        for idx in perms:
+            for f in np.array_split(idx, 5):
+                te = np.zeros(len(g), bool)
+                te[f] = True
+                errs.append(np.abs(_line_fit_predict(g[~te], g[te], ex, lam) - y[te]))
+        return np.concatenate(errs)
+
+    def fwd_err(ex):
+        return np.array([abs(_line_fit_predict(g.iloc[:k], g.iloc[[k]], ex, lam)[0] - y[k]) for k in range(start, len(g))])
+    base_cv, base_fw = cv_err([]).mean(), fwd_err([])
+    rows = []
+    for f in (factors or FACTOR_CANDIDATES):
+        if f not in g or g[f].notna().mean() < 0.4:
+            continue
+        fw = fwd_err([f])
+        diff = fw - base_fw  # paired, negative = better
+        boots = [rng.choice(diff, len(diff)).mean() for _ in range(1000)]
+        lo, hi = np.percentile(boots, [2.5, 97.5])
+        dcv = cv_err([f]).mean() - base_cv
+        verdict = "helps" if (dcv < 0 and hi < 0) else ("hurts" if (dcv > 0 and lo > 0) else "not shown to help")
+        rows.append({"factor": f, "coverage_pct": round(float(g[f].notna().mean() * 100)), "d_random_cv": round(float(dcv), 2), "d_forward": round(float(diff.mean()), 2),
+                     "forward_ci_low": round(float(lo), 2), "forward_ci_high": round(float(hi), 2), "verdict": verdict})
+    out = pd.DataFrame(rows).sort_values("d_forward").reset_index(drop=True)
+    out.attrs.update({"n": int(len(g)), "base_cv_mae": float(base_cv), "base_forward_mae": float(base_fw.mean()), "n_forward": int(len(base_fw))})
+    return out
+
+
+def gmp_oof_forecast(d: pd.DataFrame, folds: int = 5) -> pd.Series:
+    """Out-of-fold GMP-anchored forecasts (time-ordered contiguous folds) for rows that have a GMP; the same scheme `fit_gmp_model` measures itself with."""
+    d = d.reset_index(drop=True)
+    n = len(d)
+    edges = np.linspace(0, n, folds + 1).astype(int)
+    oof = pd.Series(np.nan, index=d.index)
+    for k in range(folds):
+        te = np.zeros(n, bool)
+        te[edges[k]:edges[k + 1]] = True
+        oof[te] = _gmp_predict_rows(_fit_gmp_core(d[~te]), d[te])
+    return oof
+
+
+def reconciliation_check(df_scored: pd.DataFrame) -> dict | None:
+    """Does making the verdict agree with the forecast help? Uses only out-of-fold forecasts, on IPOs with a GMP and a known result.
+    Compares the favourable listing-day calls before and after `report.reconcile_verdict`, and counts contradictions (a favourable call beside a forecast
+    under the favourable floor). Returns None when there is too little data."""
+    from .report import FORECAST_FAVOURABLE_MIN, reconcile_verdict
+
+    if "gmp_pct" not in df_scored or "verdict" not in df_scored:
+        return None
+    d = df_scored[df_scored["gmp_pct"].notna() & df_scored["listing_gain_pct"].notna()].sort_values("listing_date").reset_index(drop=True) if "listing_date" in df_scored \
+        else df_scored[df_scored["gmp_pct"].notna() & df_scored["listing_gain_pct"].notna()].reset_index(drop=True)
+    if len(d) < MIN_ROWS_TO_FIT:
+        return None
+    d["fc"] = gmp_oof_forecast(d)
+    d["after"] = [reconcile_verdict(v, f, pd.notna(t), "gmp")[0] for v, f, t in zip(d["verdict"], d["fc"], _col(d, "total_x"))]
+    fav = ("APPLY", "LEAN APPLY")
+
+    def stats(mask):
+        g = d.loc[mask, "listing_gain_pct"]
+        return {"n": int(len(g)), "gained_pct": float((g > 0).mean() * 100) if len(g) else None, "mean_gain": float(g.mean()) if len(g) else None,
+                "lost_over_5_pct": float((g < -5).mean() * 100) if len(g) else None}
+    return {"n": int(len(d)), "changed": int((d["verdict"] != d["after"]).sum()),
+            "before": stats(d["verdict"].isin(fav)), "after": stats(d["after"].isin(fav)),
+            "contradictions_before": int((d["verdict"].isin(fav) & (d["fc"] < FORECAST_FAVOURABLE_MIN)).sum()),
+            "contradictions_after": int((d["after"].isin(fav) & (d["fc"] < FORECAST_FAVOURABLE_MIN)).sum())}
 
 
 def forecast_report(df_scored: pd.DataFrame, train_frac: float = 0.6) -> dict | None:

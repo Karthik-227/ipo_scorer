@@ -31,6 +31,7 @@ def main() -> int:
     ap.add_argument("--train-frac", type=float, default=0.6, help="share of the OLDEST IPOs used for learning; the rest is the untouched test (default 0.6)")
     ap.add_argument("--tune", action="store_true", help="also suggest weight changes (learned on the older IPOs only)")
     ap.add_argument("--fit-model", action="store_true", help="fit the %% listing-gain forecast on the WHOLE file and save it to data/gain_model.json (the app then shows it in Quick check)")
+    ap.add_argument("--factors", action="store_true", help="test, out of sample, whether extra factors (issue size, valuation, anchors, market mood, ...) improve the forecast")
     ap.add_argument("--out", help="also write the report to this .md file")
     a = ap.parse_args()
 
@@ -65,6 +66,15 @@ def main() -> int:
             print(f"  Pooled fallback (no GMP): fitted on {m['n_train']} IPOs; typical miss {m['oof']['mae']:.1f} points, within +/-3 {m['oof']['within3']:.0f}% (out of fold).")
         except ValueError as e:
             print(f"\nForecast model NOT saved: {e}", file=sys.stderr)
+    if a.factors:
+        try:
+            t = backtest.factor_test(df)
+            print(f"\nDoes any extra factor improve the forecast? ({t.attrs['n']} IPOs with a GMP; base typical miss {t.attrs['base_cv_mae']:.1f} random folds, "
+                  f"{t.attrs['base_forward_mae']:.1f} forward over {t.attrs['n_forward']} newest IPOs. Negative = better.)")
+            print(t.rename(columns={"d_random_cv": "change_random_cv", "d_forward": "change_forward"}).to_string(index=False))
+            print("Only 'helps' (forward interval entirely below zero AND better under random folds) is worth adding to the model.")
+        except ValueError as e:
+            print(f"\nFactor test skipped: {e}", file=sys.stderr)
     if a.out:
         Path(a.out).write_text(md, encoding="utf-8")
         print(f"(report written to {a.out})")

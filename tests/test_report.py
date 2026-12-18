@@ -101,3 +101,65 @@ def test_listed_factors_carry_their_explanation():
     r, fl, fv = run(dict(GOOD))
     rows = [pair for _, v in grouped_detail(fl["favourable"] + fl["unfavourable"] + fl["mixed"]) for pair in v]
     assert rows and all(why for _, why in rows)
+
+
+# ====================================================================== the verdict must agree with the forecast
+import pytest
+
+from ipo.report import FORECAST_APPLY_MIN, FORECAST_FAVOURABLE_MIN, reconcile, reconcile_verdict
+
+
+@pytest.mark.parametrize("verdict, point, subs, path, expected", [
+    ("LEAN APPLY", -4.0, False, "gmp", "NEUTRAL"),        # the OYO case: favourable score, negative forecast
+    ("LEAN APPLY", 5.9, True, "gmp", "NEUTRAL"),
+    ("LEAN APPLY", 6.0, True, "gmp", "LEAN APPLY"),        # at the floor the call stands
+    ("APPLY", 3.0, True, "gmp", "NEUTRAL"),
+    ("APPLY", 10.0, True, "gmp", "LEAN APPLY"),            # a full APPLY needs a big forecast
+    ("APPLY", 20.0, True, "gmp", "APPLY"),
+    ("NEUTRAL", 25.0, True, "gmp", "LEAN APPLY"),          # a strong, subscription-backed forecast lifts a lukewarm score
+    ("AVOID", 25.0, True, "gmp", "NEUTRAL"),
+    ("NEUTRAL", 25.0, False, "gmp", "NEUTRAL"),            # no subscription numbers: never upgrade
+    ("NEUTRAL", 25.0, True, "ridge", "NEUTRAL"),           # the weak fallback model never upgrades
+    ("NEUTRAL", -8.0, True, "gmp", "NEUTRAL"),
+    ("AVOID", 2.0, True, "gmp", "AVOID"),
+    ("LEAN APPLY", -4.0, True, "ridge", "NEUTRAL"),        # but even the fallback can lower a call
+])
+def test_reconcile_verdict_rules(verdict, point, subs, path, expected):
+    assert reconcile_verdict(verdict, point, subs, path)[0] == expected
+
+
+def test_no_forecast_hard_flag_or_missing_data_leave_the_verdict_alone():
+    assert reconcile_verdict("LEAN APPLY", None) == ("LEAN APPLY", None)
+    assert reconcile_verdict("LEAN APPLY", -10.0, hard_cap=True) == ("LEAN APPLY", None)
+    assert reconcile_verdict("INSUFFICIENT DATA", -10.0) == ("INSUFFICIENT DATA", None)
+    v, note = reconcile_verdict("LEAN APPLY", -4.0)
+    assert note and "-4%" in note and "LEAN APPLY" in note and "about a third" in note
+    assert "coin flip" in reconcile_verdict("LEAN APPLY", 3.0)[1] and f"{FORECAST_FAVOURABLE_MIN:.0f}%" in reconcile_verdict("LEAN APPLY", 3.0)[1]
+
+
+def test_reconcile_changes_the_listing_view_everywhere_and_keeps_the_original():
+    res = score_ipo(copy.deepcopy(GOOD), DEFAULT_CONFIG)
+    assert res.horizons["listing"].verdict in ("APPLY", "LEAN APPLY")
+    out = reconcile(res, {"point": -4.0, "uses_subscription": False, "path": "gmp"})
+    L = out.horizons["listing"]
+    assert L.verdict == "NEUTRAL" and L.verdict_by_score == res.horizons["listing"].verdict and L.forecast_note and L.score == res.horizons["listing"].score
+    assert out.horizons["long_term"] is res.horizons["long_term"] and res.horizons["listing"].forecast_note is None  # the original is untouched
+    assert reconcile(res, None) is res and reconcile(res, {"point": 30.0, "uses_subscription": True, "path": "gmp"}) is res  # nothing to change
+
+
+def test_final_verdict_never_calls_for_listing_gains_when_the_forecast_is_negative():
+    res = reconcile(score_ipo(copy.deepcopy(GOOD), DEFAULT_CONFIG), {"point": -4.0, "uses_subscription": True, "path": "gmp"})
+    fv = final_verdict(res, DEFAULT_CONFIG, {"subs_final": True})
+    assert "listing gains" not in fv["headline"].lower() and "for listing" not in fv["headline"].lower()
+    assert fv["why"][0].startswith("The score alone said")
+    assert "listing" not in fv["plain"].lower().replace("listing-day case is not favourable", "") or "not" in fv["plain"].lower()
+
+
+def test_provisional_long_term_only_headline_is_honest_about_the_listing_day():
+    res = score_ipo(copy.deepcopy(GOOD), DEFAULT_CONFIG)
+    L, T = res.horizons["listing"], res.horizons["long_term"]
+    import dataclasses
+    res = dataclasses.replace(res, horizons={"listing": dataclasses.replace(L, verdict="NEUTRAL", forecast_note="x", confidence="Low"),
+                                             "long_term": dataclasses.replace(T, verdict="LEAN APPLY", confidence="Low")})
+    fv = final_verdict(res, DEFAULT_CONFIG, {})
+    assert "long term only" in fv["headline"] and "no listing-gain call" in fv["headline"] and "listing-day case is not favourable" in fv["plain"]

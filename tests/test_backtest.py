@@ -429,3 +429,51 @@ def test_the_gmp_model_uses_no_listing_day_information():
     p0 = bt.predict_gain({"gmp_model": m}, {"gmp_pct": 10.0, "total_x": 5.0}, None)["point"]
     p1 = bt.predict_gain({"gmp_model": m}, {"gmp_pct": 10.0, "total_x": 5.0, "listing_gain_pct": 999.0, "listing_price": 1.0}, None)["point"]
     assert p0 == pytest.approx(p1)
+
+
+# ====================================================================== dates, and the verdict-vs-forecast check
+def test_slash_dates_are_read_month_first_or_day_first_from_the_whole_column():
+    us = ["10/5/2026", "10/6/2026", "12/15/2026", "11/3/2026"]  # 12/15 can only be month-first, so 10/5 is 5 October
+    assert bt.date_order(us) == "mdy" and bt.to_date("10/5/2026", bt.date_order(us)) == pd.Timestamp("2026-10-05")
+    indian = ["10/5/2026", "25/5/2026"]  # 25/5 can only be day-first
+    assert bt.date_order(indian) == "dmy" and bt.to_date("10/5/2026", bt.date_order(indian)) == pd.Timestamp("2026-05-10")
+    assert bt.date_order(["10/5/2026"]) == "dmy"  # no evidence: Indian day-first, as before
+    assert bt.to_date("2026-10-05", "mdy") == pd.Timestamp("2026-10-05")  # ISO is never swapped
+
+
+def test_load_reads_an_ambiguous_us_style_date_column_correctly():
+    raw = synth(60)
+    raw["Listing Date"] = pd.date_range("2026-10-05", periods=60, freq="2D").strftime("%m/%d/%Y").str.lstrip("0").str.replace("/0", "/")
+    df, _ = bt.load(raw)
+    # (SME rows are dropped, so the first row may be gone; a wrong day-first reading would put dates in May-June or scramble the order)
+    assert df["listing_date"].min() >= pd.Timestamp("2026-10-05") and df["listing_date"].max() <= pd.Timestamp("2027-02-05") and df["listing_date"].is_monotonic_increasing
+
+
+def test_reconciliation_check_removes_contradictions_and_reports_before_after():
+    df, _ = bt.load(synth(200, noise=10))
+    df["gmp_pct"] = df["listing_gain_pct"] * 0.8 + 3 + np.random.default_rng(2).normal(0, 6, len(df))
+    df["total_x"] = np.exp(df["listing_gain_pct"].clip(-20, 80) / 25 + 1.5)
+    r = bt.reconciliation_check(bt.score_frame(df))
+    assert r and r["n"] >= 100 and r["contradictions_after"] == 0 and r["contradictions_before"] >= r["contradictions_after"]
+    assert r["after"]["n"] > 0 and r["before"]["n"] > 0
+    assert bt.reconciliation_check(bt.score_frame(df.drop(columns=["gmp_pct"]))) is None
+
+
+def _gmp_frame(n=240, effect=0.0, seed=4):
+    rng = np.random.default_rng(seed)
+    gmp = rng.normal(12, 14, n).clip(-5, 70)
+    total = np.exp(rng.normal(2.5, 1.0, n))
+    extra = rng.normal(0, 1, n)
+    gain = 1.0 * gmp + 2 * np.log1p(total) - 8 + effect * extra + rng.normal(0, 5, n)
+    return pd.DataFrame({"gmp_pct": gmp, "total_x": total, "listing_gain_pct": gain, "listing_date": pd.date_range("2024-01-01", periods=n, freq="3D"),
+                         "roce": extra + rng.normal(0, 0.1, n), "debt_equity": rng.normal(0, 1, n)})
+
+
+def test_factor_test_finds_a_real_factor_and_does_not_invent_one():
+    t = bt.factor_test(_gmp_frame(effect=8.0), ["roce", "debt_equity"], reps=5).set_index("factor")
+    assert t.loc["roce", "verdict"] == "helps" and t.loc["roce", "d_forward"] < -1.0
+    assert t.loc["debt_equity", "verdict"] != "helps"  # pure noise is never called helpful
+    none = bt.factor_test(_gmp_frame(effect=0.0), ["roce", "debt_equity"], reps=5)
+    assert (none["verdict"] != "helps").all()
+    with pytest.raises(ValueError):
+        bt.factor_test(_gmp_frame().drop(columns=["gmp_pct"]))

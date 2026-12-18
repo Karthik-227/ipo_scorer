@@ -69,6 +69,49 @@ def grouped_detail(items: list[dict]) -> list[tuple[str, list[tuple[str, str]]]]
     return [(cat, [(i["note"], i["explain"]) for i in sorted(v, key=lambda i: -(i["weight"] * abs(i["score"] - 50)))]) for cat, v in ranked]
 
 
+# ---------------------------------------------------------------------------------------------- keeping the verdict and the forecast consistent
+# The listing-day verdict is built from a score; the forecast is a separate, calibrated number. They could disagree (a favourable verdict next to a negative
+# forecast). Measured on 181 past IPOs with out-of-fold forecasts: forecast <= 0 -> only 33% gained at all (average -1.8%); 0 to 6% -> about a coin flip
+# (average +1%, 14-19% fell more than 5%); 6 to 15% -> 88% gained (average +9 to +17%); over 15% -> 94-100% gained. So:
+FORECAST_FAVOURABLE_MIN = 6.0   # below this the forecast does not support a favourable listing-day call
+FORECAST_APPLY_MIN = 15.0       # a full APPLY needs at least this; above it, a lukewarm score is lifted a step
+_FAV = ("APPLY", "LEAN APPLY")
+
+
+def reconcile_verdict(verdict: str, point: float | None, uses_subscription: bool = False, path: str = "gmp", hard_cap: bool = False) -> tuple[str, str | None]:
+    """The listing-day verdict after checking it against the forecast. Returns (verdict, plain-words reason or None when nothing changed).
+    Downgrades apply whenever there is a forecast; upgrades only when the forecast is the GMP-based one and subscription numbers were available."""
+    if point is None or hard_cap or verdict in ("INSUFFICIENT DATA", None):
+        return verdict, None
+    pt = f"{point:+.0f}%"
+    if verdict in _FAV and point < FORECAST_FAVOURABLE_MIN:
+        how = ("Past IPOs with a forecast at or below zero gained only about a third of the time" if point <= 0
+               else f"Past IPOs forecast below +{FORECAST_FAVOURABLE_MIN:.0f}% were roughly a coin flip to gain at all")
+        return "NEUTRAL", f"The score alone said {verdict}, but the forecast listing gain is only {pt}. {how}, so no listing-gain call is made."
+    if verdict == "APPLY" and point < FORECAST_APPLY_MIN:
+        return "LEAN APPLY", f"The score alone said APPLY, but the forecast listing gain is {pt}: a full APPLY needs about +{FORECAST_APPLY_MIN:.0f}% or more."
+    if verdict in ("NEUTRAL", "AVOID") and point >= FORECAST_APPLY_MIN and uses_subscription and path == "gmp":
+        up = "LEAN APPLY" if verdict == "NEUTRAL" else "NEUTRAL"
+        return up, (f"The score alone said {verdict}, but grey-market premium and subscription point to a listing gain of {pt}, which past IPOs with such a forecast "
+                    f"almost always delivered. Lifted one step.")
+    return verdict, None
+
+
+def reconcile(result, fcast: dict | None):
+    """A copy of the score result whose listing-day verdict agrees with the forecast. Everything that shows or saves the verdict should use this copy.
+    The score itself is untouched; the original verdict is kept in `verdict_by_score`."""
+    import dataclasses
+
+    L = result.horizons.get("listing")
+    if L is None or not fcast:
+        return result
+    new, note = reconcile_verdict(L.verdict, fcast.get("point"), bool(fcast.get("uses_subscription")), fcast.get("path", "gmp"), L.cap_applied == "hard")
+    if not note:
+        return result
+    L2 = dataclasses.replace(L, verdict=new, verdict_by_score=L.verdict, forecast_note=note)
+    return dataclasses.replace(result, horizons={**result.horizons, "listing": L2})
+
+
 def final_verdict(result, cfg: dict, d: dict | None = None) -> dict:
     """One plain-words call. {"headline", "tone", "plain", "why": [...], "watch": [...], "provisional": bool}"""
     d = d or {}
@@ -76,6 +119,8 @@ def final_verdict(result, cfg: dict, d: dict | None = None) -> dict:
     lv, tv = _LEVEL.get(L.verdict), _LEVEL.get(T.verdict)
     lists = factor_lists(result, cfg)
     why = [f"{x['category']}: {x['note']}" for x in lists["favourable"][:2]] + [f"{x['category']}: {x['note']}" for x in lists["unfavourable"][:2]]
+    if L.forecast_note:
+        why.insert(0, L.forecast_note)
     watch = []
     if not d.get("subs_final"):
         watch.append("Subscription is not final yet. A strong QIB bid on the last day is the best listing-day signal, so re-run after the issue closes.")
@@ -107,6 +152,10 @@ def final_verdict(result, cfg: dict, d: dict | None = None) -> dict:
                  "(subscription and anchor demand aren't in yet), so don't count on a listing gain until they are.")
     elif tgood:
         head, plain = f"{strength}: only as a long-term hold", "The business and valuation look good, but nothing points to a strong listing-day gain. Apply only if you are happy to hold."
+    elif tprov and not lprov and lv is not None and lv < 2:
+        head, tone = "LEAN APPLY: provisional, long term only; no listing-gain call", "lime"
+        plain = ("The long-term picture looks favourable but rests on too little data to act on, and the listing-day case is not favourable"
+                 + (" (the forecast listing gain is too small)." if L.forecast_note else ".") + " Re-run once subscription numbers are in or add your inputs.")
     elif lprov or tprov:
         head, tone = "LEAN APPLY: provisional, wait for more data", "lime"
         plain = "The early picture is favourable, but it rests on too little data to act on. Re-run once subscription numbers are in or add your inputs."

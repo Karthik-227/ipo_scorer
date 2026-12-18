@@ -365,7 +365,7 @@ If the list of IPOs you test on leaves some out for reasons related to how they 
 | Held out (train oldest, test newest 61 with GMP) | forecast 7.6 (±3 38%, ±5 54%, ±10 79%); raw GMP 7.9 (33%, 51%, 72%); median 14.0 |
 | Pooled fallback (no GMP) | out of fold 12.3 over all 201 (11.6 on the 181 with a GMP; ±3 17%); held out 10.7 (±3 25%) |
 
-### Seven lessons
+### Ten lessons
 1. **Priors versus evidence.** The hand-built weights looked reasonable, yet the score is only weakly related to listing gains while GMP and demand carry the signal. *Plausible expert-built models should be tested, not trusted.* This is a success of the process, not a failure.
 2. **Close methods trade places.** The pooled model was best on 124 IPOs and last on 201 (same-IPO comparisons, gaps under a point). Hold small differences loosely, and **compare methods on exactly the same rows**: an apparent gap of 1.5 shrank to 0.8 once I did.
 3. **Regimes shift; stable quantities transfer.** The average gain level swung from +28.6% to +8.9% across years, but GMP's overstatement stayed near +5 points. Model the stable relationship, not the level.
@@ -373,6 +373,9 @@ If the list of IPOs you test on leaves some out for reasons related to how they 
 5. **Uncertainty is part of the answer.** Ranges that widen with the GMP (±8 at small GMPs, −32 to +22 at 30%+) are more honest than one number. The headline accuracy is a quarter to a third of forecasts within ±3 points.
 6. **Irreducible noise caps accuracy.** Even the best simple forecast misses by about 8 to 10 points typically; promising ±3 would be promising something the data cannot support.
 7. **Definitions and provenance matter.** Same column name, different quantity (subscription); an unverifiable GMP source; omissions that verification cannot catch.
+8. **More features is not better.** Fifteen more plausible factors were tested one at a time on unseen IPOs; none helped reliably (`--factors`). With a few hundred noisy rows, extra inputs mostly buy overfitting. A factor has to *earn* a place with an interval that excludes zero.
+9. **Two outputs must not contradict each other.** A score-based verdict and a calibrated forecast disagreed (LEAN APPLY beside −4%). Reading outcomes by forecast level gave a measured rule; after it, favourable calls gained 96% of the time instead of 74%. Consistency checks are tests too.
+10. **Check your parsing.** A silent day-first/month-first date mix-up corrupted the order of 21 rows, which the time-based tests depend on.
 
 ---
 

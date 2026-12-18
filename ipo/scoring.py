@@ -424,6 +424,8 @@ class HorizonResult:
     missing: list[dict]
     adj_score: float | None = None  # raw score pulled toward 50 when data coverage is thin
     confidence: str = ""  # Low / Medium / High
+    verdict_by_score: str | None = None  # set only when the forecast changed the verdict: what the score alone said
+    forecast_note: str | None = None  # plain-words reason for that change
 
 
 @dataclass

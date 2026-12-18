@@ -162,6 +162,21 @@ with st.sidebar:
     st.caption("⚠️ Output is your own rules applied to the inputs you give it. It is not personalised investment advice and cannot predict outcomes.")
 
 result = score_ipo(ss.ipo, cfg)
+GAIN_MODEL = backtest.load_model()
+
+
+def forecast_now():
+    """Percentage forecast for the IPO on screen, or None when no model has been fitted (or it cannot run)."""
+    if not GAIN_MODEL or not ss.ipo.get("name"):
+        return None
+    try:
+        return backtest.predict_gain(GAIN_MODEL, ss.ipo, result.horizons["listing"].raw_score)
+    except Exception:
+        return None
+
+
+# the listing-day verdict is checked against the forecast so the two can never contradict each other (e.g. LEAN APPLY beside a negative forecast)
+result = report.reconcile(result, forecast_now())
 H = result.horizons[ss.horizon]
 
 # ------------------------------------------------------------------ helpers
@@ -243,19 +258,8 @@ def verdict_card(col, hz: str):
             st.caption(f"Confidence **{h.confidence}** · based on {h.coverage:.0%} of the information the model can use{note}")
             if h.cap_applied:
                 st.warning(f"Held down from {h.adj_score:.0f} by a {h.cap_applied} red flag.")
-
-
-GAIN_MODEL = backtest.load_model()
-
-
-def forecast_now():
-    """Percentage forecast for the IPO on screen, or None when no model has been fitted (or it cannot run)."""
-    if not GAIN_MODEL or not ss.ipo.get("name"):
-        return None
-    try:
-        return backtest.predict_gain(GAIN_MODEL, ss.ipo, result.horizons["listing"].raw_score)
-    except Exception:
-        return None
+            if h.forecast_note:
+                st.info("⚖️ " + h.forecast_note)
 
 
 # ============================== Quick check
@@ -357,7 +361,8 @@ with t_quick:
                     st.warning("Subscription isn't final: it usually rises on the last day, so this forecast will move. Re-run after the issue closes.")
                 if fcast["missing"]:
                     st.caption("Averages were used for inputs not known yet: " + ", ".join(fcast["missing"]) + ".")
-                st.caption("A forecast, not a promise: the range is the honest part. Listing gains often miss any model by more than the headline number.")
+                st.caption("This forecasts the **opening (listing) price** against the issue price, not the day's high or close: a stock can open at +4% and touch +22% later in the day, "
+                           "and neither the forecast nor the listing gain in My IPOs covers that. A forecast, not a promise: the range is the honest part.")
     if ss.ipo.get("name"):
         fl = report.factor_lists(result, cfg)
         st.markdown("#### Factors")
@@ -527,6 +532,8 @@ with t_score:
                 st.progress(min(1.0, h.score / 100))
                 if h.cap_applied:
                     st.warning(f"Capped from {h.adj_score:.0f} by a {h.cap_applied} red flag.")
+                if h.forecast_note:
+                    st.info("⚖️ " + h.forecast_note)
                 if h.confidence != "High":
                     st.caption(f"Confidence {h.confidence}: score pulled toward neutral (from {h.raw_score:.0f}) because only part of the data is known.")
             st.caption(f"Data coverage {h.coverage:.0%} of the weight this view relies on")

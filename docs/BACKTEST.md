@@ -165,6 +165,40 @@ they were verified by issue price, the spreadsheet's listing open equalling the 
 - If a supplied list left IPOs out for reasons related to how they performed, results are biased, and nothing here can detect that. 19 names from the lists could not be matched and were left out.
 - Heavy tails (one IPO gained +181%) dominate averages and are why medians are shown beside means.
 
+## Do extra factors help? Fifteen were tested (`--factors`)
+The forecast uses GMP and total subscription. Fifteen further factors were each added alone and judged on IPOs the fit had not seen (181 IPOs with a GMP): market mood (average gain of the IPOs listed in the previous 45 days), issue size, OFS share, marquee-anchor share, valuation (P/E), ROCE, revenue and profit growth, EBITDA margin, debt/equity, promoter holding and selling, Nifty 30-day return, India VIX, how many IPOs listed within 3 days, and weekday.
+Run it yourself: `python scripts/backtest.py <files> --factors` (or `backtest.factor_test(df)`).
+
+| Result | Factors |
+|---|---|
+| Helps (interval entirely on the good side, and better under random folds) | **none** |
+| Closest | issue size (typical miss −0.5 points forward, interval −1.1 to +0.1), anchor share (−0.25), OFS share (−0.23), market mood (−0.05, interval −0.8 to +0.8) |
+| Makes it worse | weekday, crowding (IPOs listing within 3 days) |
+| No effect | valuation, ROCE, growth, margin, leverage, promoter holding, VIX, Nifty |
+
+Why so little: by the last bidding day, GMP and total subscription already carry what the market thinks of the business, the price and the mood. Adding factors to 181 noisy rows mostly adds ways to fit noise. The model therefore stays as it is, and the tester stays in the project, so each new factor you collect (for example a proper intraday GMP) is judged the same way instead of being added on hope. The typical miss of about 10 points (7 to 8 on the newest IPOs) is mostly irreducible noise, not a missing column.
+
+## Keeping the verdict and the forecast consistent
+The listing-day verdict comes from a score, the forecast from a separate calibrated model, and they could disagree: a LEAN APPLY next to a forecast of −4%. That was a real defect. Out-of-fold forecasts on the 181 IPOs show what each forecast level has meant:
+
+| Forecast | IPOs | Gained at all | Average gain | Lost more than 5% |
+|---|---|---|---|---|
+| 0% or below | 39 | 33% | −1.8% | 26% |
+| 0 to 6% | 43 | 49% to 64% | about +1% | 14% to 19% |
+| 6 to 10% | 17 | 88% | +8.9% | 0% |
+| 10 to 15% | 18 | 89% | +16.8% | 0% |
+| 15 to 25% | 18 | 94% | +23.2% | 0% |
+| over 25% | 46 | 100% | +50.9% | 0% |
+
+So `report.reconcile` enforces: a favourable listing-day call needs a forecast of at least +6%; a full APPLY needs +15%; and only when the forecast is the GMP-based one with subscription known, a lukewarm score is lifted one step at +15% or more. The screens, the final verdict and the saved decision all use the reconciled verdict, with the score-only verdict and the reason kept alongside. Check: `backtest.reconciliation_check`.
+Before the rule, 90 favourable calls: 74% gained, 8% lost more than 5%, 38 of them (42%) beside a forecast under +6%. After the rule, 80 favourable calls: 96% gained, none lost more than 5%, no contradictions. (Out-of-fold, time-ordered folds, but the thresholds were read from the same 181 IPOs, so expect somewhat less on new ones.)
+
+## The forecast is for the opening price
+Everything here measures the **listing (opening) price** against the issue price. A stock that opens at +4% and touches +22% later in the day still counts as +4%. The data has no intraday highs, so none of this says anything about them.
+
+## A date bug that was fixed
+A CSV with dates like `10/5/2026` was read day-first (10 May) even when the same file held `12/15/2026`, which can only be month-first. 21 of the 34 newest IPOs had wrong dates, which scrambled the time order used for the held-out and forward tests. The loader now decides day-first or month-first from the whole column (`backtest.date_order`); with no evidence either way it still assumes Indian day-first. Headline accuracy figures did not change materially.
+
 ## Limits you must keep in mind
 
 - **Listing gain is not profit.** Allotment is uncertain, fees and tax apply, and you may not sell at the open. *My IPOs* measures your
