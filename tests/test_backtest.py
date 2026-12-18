@@ -477,3 +477,107 @@ def test_factor_test_finds_a_real_factor_and_does_not_invent_one():
     assert (none["verdict"] != "helps").all()
     with pytest.raises(ValueError):
         bt.factor_test(_gmp_frame().drop(columns=["gmp_pct"]))
+
+
+# ====================================================================== later prices, the long-term test and the hold forecast
+def _hold_frame(n=200, signal=True, seed=5):
+    """Made-up IPOs with later prices. With signal=True the 6-month return really does rise with the (hidden) quality that the long-term score sees via ROCE."""
+    rng = np.random.default_rng(seed)
+    roce = rng.uniform(5, 40, n)
+    gain = rng.normal(10, 20, n)
+    issue = rng.uniform(100, 600, n)
+    opn = issue * (1 + gain / 100)
+    drift = (0.8 * (roce - 22) if signal else 0.0) + rng.normal(0, 12, n)
+    dates = pd.date_range("2024-01-01", periods=n, freq="3D")
+    return pd.DataFrame({"name": [f"Co {i} Ltd" for i in range(n)], "listing_date": dates, "issue_price": issue, "listing_price": opn, "roce": roce,
+                         "price_3m": opn * (1 + drift / 200), "price_6m": opn * (1 + drift / 100), "price_1y": opn * (1 + drift / 50)})
+
+
+def test_hold_returns_are_computed_from_issue_and_from_listing_and_future_prices_are_blanked():
+    df, _ = bt.load(_hold_frame(60))
+    assert {"ret_6m_pct", "post_6m_pct", "ret_1y_pct", "ret_3m_pct"} <= set(df.columns)
+    r = df.iloc[0]
+    assert r["ret_6m_pct"] == pytest.approx((r["price_6m"] / r["issue_price"] - 1) * 100)
+    assert (1 + r["ret_6m_pct"] / 100) == pytest.approx((1 + r["post_6m_pct"] / 100) * (1 + r["listing_gain_pct"] / 100))
+    late = bt.add_hold_returns(df.copy(), today=df["listing_date"].min() + pd.Timedelta(days=200))  # only the first IPOs are 6 months old
+    assert late["ret_6m_pct"].notna().sum() < len(df) and late["ret_3m_pct"].notna().sum() > late["ret_6m_pct"].notna().sum() > late["ret_1y_pct"].notna().sum()
+    assert late.attrs["future_prices_blanked"] > 0
+
+
+def test_prices_attach_by_name_ignoring_ltd_and_case_and_unmatched_are_reported():
+    base, _ = bt.load(_hold_frame(60).drop(columns=["price_3m", "price_6m", "price_1y"]))
+    px = pd.DataFrame({"Company": [n.replace(" Ltd", "").upper() for n in base["name"][:50]] + ["Unknown Co"], "Price after 6 months": np.linspace(100, 300, 51)})
+    out, rep = bt.attach_prices(base, px, today="2030-01-01")
+    assert rep["matched"] == 50 and rep["unmatched"] == ["Unknown Co"] and out["price_6m"].notna().sum() == 50 and out["ret_6m_pct"].notna().sum() == 50
+    with pytest.raises(ValueError):
+        bt.attach_prices(base, pd.DataFrame({"Company": ["x"], "Something": [1]}))
+
+
+def test_a_prices_file_labelled_as_estimates_needs_an_explicit_override_and_is_flagged():
+    base, _ = bt.load(_hold_frame(60).drop(columns=["price_3m", "price_6m", "price_1y"]))
+    px = pd.DataFrame({"Company Name": base["name"], "Approx. 6M Price (₹)": 150.0, "Data Basis": ["Approx. Model Est."] * 30 + ["Actual close"] * 30})
+    with pytest.raises(ValueError, match="estimates"):
+        bt.attach_prices(base, px, today="2030-01-01")
+    out, rep = bt.attach_prices(base, px, allow_estimates=True, today="2030-01-01")
+    assert rep["estimated_rows"] == 30 and int(out["price_estimated"].sum()) == 30
+    clean = px.assign(**{"Data Basis": "Exchange close"})
+    assert bt.attach_prices(base, clean, today="2030-01-01")[1]["estimated_rows"] == 0  # real prices pass without any override
+
+
+def test_later_prices_never_reach_the_scorer():
+    assert {"price_3m", "price_6m", "price_1y", "ret_3m_pct", "ret_6m_pct", "ret_1y_pct"} <= set(bt.ANSWER_KEY)
+    df, _ = bt.load(_hold_frame(40))
+    assert not set(bt.row_fields(df.iloc[0])) & set(bt.ANSWER_KEY)
+
+
+def test_long_term_test_finds_real_signal_and_does_not_invent_one():
+    good = bt.long_term_report(bt.score_frame(bt.load(_hold_frame(220, signal=True))[0]), "6m")
+    assert good["n"] >= 100 and good["rank_corr"] > 0.15 and good["rank_corr_ci"][0] > 0
+    none = bt.long_term_report(bt.score_frame(bt.load(_hold_frame(220, signal=False, seed=9))[0]), "6m")
+    assert none["rank_corr_ci"][0] <= 0 <= none["rank_corr_ci"][1] or abs(none["rank_corr"]) < 0.15
+    text = " ".join(bt.interpret_long_term(none))
+    assert "Tested on" in text and "Caveats" in text
+    assert bt.long_term_report(bt.score_frame(bt.load(_hold_frame(20))[0]), "6m")["too_few"]
+    assert bt.long_term_report(bt.score_frame(bt.load(_hold_frame(60).drop(columns=["price_3m", "price_6m", "price_1y"]))[0]), "6m") is None
+    assert "no later prices" in bt.interpret_long_term(None)[0]
+    assert "Long-term view test" in bt.long_term_markdown(good)
+
+
+def test_hold_model_uses_the_plain_average_when_nothing_beats_it_and_a_model_when_something_does():
+    rng = np.random.default_rng(3)
+    n = 220
+    df = pd.DataFrame({"listing_date": pd.date_range("2024-01-01", periods=n, freq="3D"), "gmp_pct": rng.normal(12, 14, n), "total_x": np.exp(rng.normal(2.5, 1, n)),
+                       "long_raw": rng.uniform(30, 80, n)})
+    df["listing_gain_pct"] = df["gmp_pct"] + 2 * np.log1p(df["total_x"]) - 8 + rng.normal(0, 5, n)
+    df["ret_6m_pct"] = rng.normal(5, 25, n)  # unrelated to anything
+    avg = bt.fit_hold_model(df, "6m")
+    assert avg["basis"] == "average" and avg["median"] == pytest.approx(df["ret_6m_pct"].median())
+    df["ret_6m_pct"] = 0.9 * df["listing_gain_pct"] + rng.normal(0, 6, n)  # holding return carries the listing gain
+    mod = bt.fit_hold_model(df, "6m")
+    assert mod["basis"] == "model" and mod["mae"] < mod["mae_average"] - 3 and mod["model_test"]["change_ci"][1] < 0
+    hm = {"6m": mod}
+    lo, hi = bt.predict_hold(hm, 0.0, 50.0)["6m"], bt.predict_hold(hm, 40.0, 50.0)["6m"]
+    assert hi["point"] > lo["point"] + 15 and lo["low"] < lo["point"] < lo["high"] and lo["basis"] == "model"
+    assert bt.predict_hold(hm, None, None)["6m"]["basis"] == "average"  # no listing forecast: the past average, not a guess
+    assert bt.predict_hold(None) == {} and bt.fit_hold_model(df.head(20), "6m") is None
+
+
+def test_models_saved_by_fit_models_carry_the_hold_forecasts(tmp_path):
+    df, _ = bt.load(_hold_frame(200))
+    df["gmp_pct"] = df["listing_gain_pct"] * 0.8 + 3
+    df["total_x"] = np.exp(df["listing_gain_pct"].clip(-20, 80) / 25 + 1.5)
+    m = bt.fit_models(bt.score_frame(df))
+    assert set(m["hold_models"]) == {"3m", "6m", "1y"}
+    path = bt.save_model(m, tmp_path / "m.json")
+    assert set(bt.load_model(path)["hold_models"]) == {"3m", "6m", "1y"}  # survives saving and loading as plain JSON
+
+
+def test_read_price_tables_finds_the_header_row_in_a_workbook(tmp_path):
+    p = tmp_path / "prices.xlsx"
+    body = pd.DataFrame({"Company Name": ["A Ltd", "B Ltd", None], "Approx. 6M Price (₹)": [10.0, 20.0, None]})
+    with pd.ExcelWriter(p) as xw:
+        pd.DataFrame([["Title row"], ["Note row"], [None]]).to_excel(xw, sheet_name="Data", header=False, index=False)
+        body.to_excel(xw, sheet_name="Data", startrow=3, index=False)
+        pd.DataFrame({"Metric": ["x"], "Value": [1]}).to_excel(xw, sheet_name="Summary", index=False)
+    tabs = bt.read_price_tables(p)
+    assert len(tabs) == 1 and list(tabs[0]["Company Name"]) == ["A Ltd", "B Ltd"]

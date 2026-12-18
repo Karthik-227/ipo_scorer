@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Expected return if you hold (3M / 6M / 1Y)** in Quick check, with 80% ranges: plain past average unless a model beats it out of sample; needs later prices (`--prices`, or "Later prices" in the Backtest tab). Nothing is shown until fitted. A prices file that labels itself as estimates is refused unless you confirm, and forecasts fitted on it carry a visible warning; future-dated prices are ignored.
+- **Long-term view test** (`backtest.long_term_report`): rank correlation of the long-term score with returns after listing (same-quarter peers as the benchmark), thirds, single-input baselines, older vs newer halves, plain-words conclusions.
 - **The verdict and the forecast can no longer contradict each other.** A LEAN APPLY listing-day call next to a negative forecast was a real defect. The listing-day verdict is now reconciled with the forecast (needs at least +6% to be favourable, +15% for APPLY; a strong, subscription-backed forecast lifts a lukewarm score one step), everywhere it is shown or saved, with the reason displayed. Measured on 181 IPOs (out-of-fold): favourable calls gained 96% of the time instead of 74%; contradictions 38 -> 0.
 - **Factor tester** (`backtest.factor_test`, `scripts/backtest.py --factors`): judges any extra factor out of sample with a bootstrap interval. Fifteen candidates were tested (market mood, issue size, OFS, anchors, valuation, ROCE, growth, margins, leverage, promoter holding, Nifty, VIX, crowding, weekday): none helps reliably, so the forecast model is unchanged. Details in `docs/BACKTEST.md`.
 - Fix: CSV dates such as `10/5/2026` are now read month-first or day-first from the whole column (21 of the 34 newest IPOs had wrong dates, which skewed time-ordered tests).

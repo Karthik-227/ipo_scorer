@@ -364,6 +364,29 @@ with t_quick:
                 st.caption("This forecasts the **opening (listing) price** against the issue price, not the day's high or close: a stock can open at +4% and touch +22% later in the day, "
                            "and neither the forecast nor the listing gain in My IPOs covers that. A forecast, not a promise: the range is the honest part.")
     if ss.ipo.get("name"):
+        fc_h = forecast_now()
+        # the hold model learned from the GMP-based listing forecast, so it is only fed that one; the weaker no-GMP fallback would mislead it
+        hold_ = backtest.predict_hold((GAIN_MODEL or {}).get("hold_models"), fc_h["point"] if fc_h and fc_h.get("path") == "gmp" else None, result.horizons["long_term"].raw_score)
+        with st.container(border=True):
+            st.markdown("**Expected return if you hold (from the issue price)**")
+            if not hold_:
+                st.caption("No hold forecast yet. It needs the later prices (after 3 months, 6 months and 1 year) of past IPOs: add them in the 🧪 Backtest tab (“Later prices”), "
+                           "then fit the forecast. Until then nothing is shown rather than a made-up number.")
+            else:
+                hc = st.columns(len(hold_))
+                for col_, (h_, r_) in zip(hc, hold_.items()):
+                    col_.metric(f"After {backtest.HOLD_LABELS[h_]}", f"{r_['point']:+.0f}%", f"range {r_['low']:+.0f}% to {r_['high']:+.0f}%", delta_color="off")
+                r0 = next(iter(hold_.values()))
+                st.caption("Return from the issue price if you keep the shares, including the listing gain. The range is where 8 in 10 past IPOs fell around this figure. "
+                           + ("Built from the listing forecast and the long-term score." if any(x["basis"] == "model" for x in hold_.values()) else "This is the plain average of past IPOs: no input beat it on IPOs the fit had not seen.")
+                           + f" Fitted on {r0['n']} past IPOs.")
+                if not (fc_h and fc_h.get("path") == "gmp") and (GAIN_MODEL or {}).get("hold_models"):
+                    st.caption("No GMP-based listing forecast for this IPO yet (enter the GMP), so these figures are the plain average of past IPOs, not specific to this one.")
+                if r0.get("estimated_rows"):
+                    st.warning(f"⚠️ These figures were fitted on ESTIMATED later prices ({r0['estimated_rows']} of the past IPOs come from a modelled spreadsheet, not actual market prices). "
+                               "Treat them as illustrative, and replace them with real prices when you have them.")
+                st.caption("A forecast, not a promise: holding returns depend on the whole market over the next year, which nothing here can know.")
+    if ss.ipo.get("name"):
         fl = report.factor_lists(result, cfg)
         st.markdown("#### Factors")
         explain_on = st.checkbox("Explain each factor in plain words", value=True, key="explain_factors")
@@ -1082,6 +1105,10 @@ with t_bt:
                     pick = mc[i % 3].selectbox(f"{canon} ({kind})", opts, index=opts.index(auto[canon]) if canon in auto else 0, key=f"bt_map_{canon}")
                     if pick != "— none —":
                         chosen[canon] = pick
+            up_px = st.file_uploader("Later prices (optional): a file with each IPO's name and its price after 3 months, 6 months and/or 1 year. Enables the hold forecast and the long-term test",
+                                     type=["csv", "xlsx"], key="bt_px", accept_multiple_files=True)
+            allow_est = st.checkbox("The prices file is labelled as estimates or model output: use it anyway", value=False, key="bt_allow_est",
+                                    help="Only needed if the file says its prices are approximate or modelled. Anything fitted on such prices is labelled as based on estimates.")
             o1, o2, o3 = st.columns(3)
             inc_sme = o1.checkbox("Include SME IPOs", value=False, help="Off by default: mainboard only.")
             tfrac = o2.slider("Share of the oldest IPOs used for learning", 0.4, 0.8, 0.6, 0.05, help="The rest (the newest) is held out and never used to tune anything.")
@@ -1092,6 +1119,12 @@ with t_bt:
                         df_bt, rep_bt = backtest.load(raw_bt, chosen, include_sme=inc_sme)
                         if len(df_bt) < 8:
                             raise ValueError(f"Only {len(df_bt)} usable IPOs after filtering; need at least 8.")
+                        ss.bt_prices = None
+                        if up_px:
+                            frames_ = [t_ for f_ in up_px for t_ in backtest.read_price_tables(f_, f_.name)]
+                            if not frames_:
+                                raise ValueError("Could not find a table with a name column and later prices in the prices file(s).")
+                            df_bt, ss.bt_prices = backtest.attach_prices(df_bt, pd.concat(frames_, ignore_index=True, sort=False), allow_estimates=allow_est)
                         sc_bt = backtest.score_frame(df_bt)
                         ss.bt_result = (backtest.evaluate(sc_bt, train_frac=tfrac, tune=do_tune), rep_bt, sc_bt)
                 except ValueError as e:
@@ -1149,6 +1182,15 @@ with t_bt:
                        f"{fcr['spread_sd']:.1f} points: how close any forecast can get is limited by that scatter.")
         else:
             st.caption(f"Needs at least {backtest.MIN_ROWS_TO_FIT} IPOs to fit a forecast (and some left over to test it).")
+        pr_ = ss.get("bt_prices")
+        if pr_:
+            st.markdown("#### Later prices and the long-term view")
+            st.caption(f"Matched {pr_['matched']} of {pr_['rows']} IPOs by name ({len(pr_['unmatched'])} names in the prices file had no match). "
+                       + (f"{pr_['future_blanked']} price(s) dated in the future were ignored. " if pr_["future_blanked"] else "")
+                       + (f"⚠️ {pr_['estimated_rows']} matched rows carry ESTIMATED prices, so what follows describes that estimate, not the market." if pr_["estimated_rows"] else ""))
+            hz_ = st.radio("Horizon", [h for h in backtest.HOLD_HORIZONS if f"post_{h}_pct" in sc_bt], format_func=lambda h: backtest.HOLD_LABELS[h], horizontal=True, key="bt_lt_h") if any(f"post_{h}_pct" in sc_bt for h in backtest.HOLD_HORIZONS) else None
+            if hz_:
+                st.markdown(backtest.long_term_markdown(backtest.long_term_report(sc_bt, hz_)))
         if res_bt["n"] >= backtest.MIN_ROWS_TO_FIT and st.button("Fit the forecast on this whole file and use it in Quick check"):
             try:
                 mdl = backtest.fit_models(sc_bt)
@@ -1156,7 +1198,9 @@ with t_bt:
                 gmod = mdl.get("gmp_model")
                 st.success((f"Saved. GMP-anchored model (used whenever a GMP is entered): {gmod['n_train']} IPOs, typical miss {gmod['oof']['mae']:.1f} points, within ±3 {gmod['oof']['within3']:.0f}% "
                             f"(raw GMP: {gmod['baseline_gmp']['mae']:.1f}). " if gmod else "No GMP column with enough rows, so only the pooled fallback was fitted. ")
-                           + f"Pooled fallback: {mdl['n_train']} IPOs, typical miss {mdl['oof']['mae']:.1f}. All measured on rows the fit had not seen. Reload the page to see it in Quick check.")
+                           + f"Pooled fallback: {mdl['n_train']} IPOs, typical miss {mdl['oof']['mae']:.1f}. All measured on rows the fit had not seen. "
+                           + (f"Hold forecasts fitted for {', '.join(backtest.HOLD_LABELS[h] for h in mdl['hold_models'])}. " if mdl.get("hold_models") else "")
+                           + "Reload the page to see it in Quick check.")
             except ValueError as e:
                 st.error(str(e))
         st.download_button("Download this report (.md)", backtest.to_markdown(res_bt, rep_bt).encode("utf-8"), "backtest_report.md", "text/markdown")

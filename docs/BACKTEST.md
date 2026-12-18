@@ -165,6 +165,27 @@ they were verified by issue price, the spreadsheet's listing open equalling the 
 - If a supplied list left IPOs out for reasons related to how they performed, results are biased, and nothing here can detect that. 19 names from the lists could not be matched and were left out.
 - Heavy tails (one IPO gained +181%) dominate averages and are why medians are shown beside means.
 
+## Later prices: the long-term test and the 3M / 6M / 1Y hold forecast
+Everything above judges the **listing** view. The long-term view ("a good business at a fair price to hold") can be judged too, with a second file of **later prices**.
+
+**What to supply.** A CSV or Excel file with each IPO's name and its price after about 3 months, 6 months and/or 1 year (or the returns). Pass it with `--prices FILE` on the command line, or the "Later prices" uploader in the 🧪 Backtest tab. IPOs are matched by name (ignoring "Ltd", case and punctuation) and the unmatched names are listed. A price dated after today cannot exist and is ignored. Prices are an answer key only: they never reach the scorer.
+
+**Estimated prices.** If the file labels its prices as estimates or model output (a "Data Basis" style column), loading stops unless you confirm (`--allow-estimated-prices`, or the checkbox). Anything fitted on such prices is labelled as based on estimates, in the app too, because it then describes whoever made the estimates, not the market. Real prices (an exchange download, your broker's history) are what this was built for.
+
+**The long-term test** (`backtest.long_term_report`): does a higher long-term score go with better returns *after listing* (measured from the listing open, so the listing pop is excluded), compared with IPOs listed in the same quarter so the market's mood does not decide the answer? It reports the rank correlation with a bootstrap interval, thirds of the score, single-input baselines, older versus newer halves, and states plainly when the answer is "cannot be told apart from chance". It tests only what a historical file contains: judgement inputs (management, moat, red flags read from the offer document) are absent, so it tests the fundamentals-only part.
+
+**The hold forecast** (`backtest.fit_hold_models`, shown in Quick check as "Expected return if you hold"): the return from the issue price after 3 months, 6 months and 1 year, with an 80% range. The starting point is the plain median of past IPOs; a model (listing forecast plus long-term score) replaces it only if it beats that on IPOs it had not seen, with an interval that excludes zero. Without a GMP-based listing forecast the plain average is shown, and says so.
+
+**Run on the supplied returns file (190 IPOs, 158 matched; ESTIMATED prices, so read as an illustration).** The file's own note calls its numbers "approximate post-listing estimates" and "modeled approximations" (156 of 190 rows "Approx. Model Est.", 34 "Anchored Est."), and three of its 1-year prices were dated in the future and were ignored.
+
+| Horizon | Past median from issue | Up | Typical miss, model | Typical miss, plain average |
+|---|---|---|---|---|
+| 3 months | +7.4% | 65% | 10.6 | 17.9 |
+| 6 months | -0.1% | 49% | 14.9 | 22.2 |
+| 1 year | -5.2% | 39% | 21.3 | 27.1 |
+
+The model beats the average at every horizon (intervals clearly below zero) mostly because a later price is anchored to the listing price: knowing the listing gain tells you much of the return from the issue price. The long-term *score* itself showed no reliable link to later returns on this data (3 months: +0.05, interval -0.12 to +0.21; 6 months: +0.09, interval -0.07 to +0.25); a single input (debt/equity, or IPO P/E) did better, and the halves disagreed in sign. With estimated prices none of this is evidence about the market.
+
 ## Do extra factors help? Fifteen were tested (`--factors`)
 The forecast uses GMP and total subscription. Fifteen further factors were each added alone and judged on IPOs the fit had not seen (181 IPOs with a GMP): market mood (average gain of the IPOs listed in the previous 45 days), issue size, OFS share, marquee-anchor share, valuation (P/E), ROCE, revenue and profit growth, EBITDA margin, debt/equity, promoter holding and selling, Nifty 30-day return, India VIX, how many IPOs listed within 3 days, and weekday.
 Run it yourself: `python scripts/backtest.py <files> --factors` (or `backtest.factor_test(df)`).

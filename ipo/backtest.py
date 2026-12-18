@@ -37,6 +37,13 @@ ALIASES: dict[str, list[str]] = {
     "listing_price": ["listingprice", "listingopen", "openprice", "openingprice", "listingdayopen", "listopen", "open", "listingopenprice"],
     "close_price": ["listingdayclose", "closeprice", "listingclose", "lasttrade", "listingdaylasttrade", "closingprice", "listingdayclosingprice"],
     "listing_gain_pct": ["listinggain", "listinggainpct", "listingdaygain", "gainonlisting", "listinggainpercent", "listingpop", "listinggainloss"],
+    # --- later outcomes, for testing the LONG-TERM view (optional; answer key only)
+    "price_3m": ["price3m", "price3mo", "price3months", "priceafter3months", "priceafter3m", "threemonthprice", "price90d", "priceafter90days", "cmp3m", "approx3mpriceinr", "approx3mprice"],
+    "ret_3m_pct": ["return3m", "return3mpct", "3mreturn", "returnafter3months", "ret3m", "threemonthreturn", "return90d", "3mprofitvsissue", "3mprofit"],
+    "price_6m": ["price6m", "approx6mpriceinr", "approx6mprice", "price6mo", "price6months", "priceafter6months", "priceafter6m", "sixmonthprice", "price180d", "priceafter180days", "cmp6m"],
+    "price_1y": ["price1y", "approx1ypriceinr", "approx1yprice", "price1yr", "price12m", "price12months", "priceafter1year", "priceafter12months", "oneyearprice", "price365d", "priceafter365days"],
+    "ret_6m_pct": ["6mprofitvsissue", "6mprofit", "return6m", "return6mpct", "6mreturn", "returnafter6months", "ret6m", "sixmonthreturn", "return180d"],
+    "ret_1y_pct": ["1yprofitvsissue", "1yprofit", "return1y", "return1ypct", "1yreturn", "returnafter1year", "ret1y", "oneyearreturn", "return365d"],
     # --- known before listing (fed to the scorer)
     "qib_x": ["qib", "qibx", "qibsubscription", "qualifiedinstitutional", "qibtimes", "qibsubscribed", "qibsubscriptiontimes"],
     "nii_x": ["nii", "niix", "hni", "hnix", "niisubscription", "noninstitutional", "noninstitutionalinvestors", "hnisubscription"],
@@ -59,7 +66,7 @@ ALIASES: dict[str, list[str]] = {
     "post_issue_promoter_holding": ["promoterholdingpostissue", "postissuepromoterholding", "promoterholdingafteripo"],
     "promoter_sell_pct": ["promotersellpct", "promotersellingpct"],
 }
-ANSWER_KEY = ("issue_price", "listing_price", "close_price", "listing_gain_pct")
+ANSWER_KEY = ("issue_price", "listing_price", "close_price", "listing_gain_pct", "price_3m", "price_6m", "price_1y", "ret_3m_pct", "ret_6m_pct", "ret_1y_pct")
 # canonical columns that become scorer inputs (total_x is a baseline only: the scorer has no field for it)
 INPUT_COLUMNS = ["qib_x", "nii_x", "retail_x", "anchor_marquee_share", "issue_size_cr", "fresh_issue_cr", "ofs_cr", "ipo_pe",
                  "peer_median_pe", "roce", "ebitda_margin", "debt_equity", "pat_cagr_3y", "rev_cagr_3y", "gmp_pct",
@@ -130,6 +137,101 @@ def to_date(x, order: str = "dmy"):
     return pd.to_datetime(s, errors="coerce", dayfirst=True)
 
 
+HOLD_HORIZONS = ("3m", "6m", "1y")
+HOLD_DAYS = {"3m": 90, "6m": 182, "1y": 365}
+HOLD_LABELS = {"3m": "3 months", "6m": "6 months", "1y": "1 year"}
+
+
+def add_hold_returns(df: pd.DataFrame, today=None) -> pd.DataFrame:
+    """From later prices (or given returns) compute, per horizon: ret_<h>_pct = return from the ISSUE price (what an allottee who held would have), and
+    post_<h>_pct = return from the LISTING OPEN (what you would get by buying after listing). The second one isolates the long-term question: it does not
+    contain the listing pop that the listing-day view is already judged on. A price dated after `today` cannot exist yet and is blanked."""
+    today = pd.Timestamp(today) if today is not None else pd.Timestamp.today().normalize()
+    blanked = 0
+    for h in HOLD_HORIZONS:
+        p, r = f"price_{h}", f"ret_{h}_pct"
+        if "listing_date" in df and (p in df or r in df):
+            future = (df["listing_date"] + pd.Timedelta(days=HOLD_DAYS[h])) > today
+            for c in (p, r):
+                if c in df:
+                    blanked += int((future & df[c].notna()).sum())
+                    df[c] = df[c].mask(future)
+        if p in df:
+            df[p] = df[p].where(df[p] > 0)
+        if p in df and "issue_price" in df:
+            calc = (df[p] / df["issue_price"] - 1) * 100
+            df[r] = df[r].fillna(calc) if r in df else calc
+        if r in df and "listing_gain_pct" in df:
+            df[f"post_{h}_pct"] = ((1 + df[r] / 100) / (1 + df["listing_gain_pct"] / 100) - 1) * 100
+    df.attrs["future_prices_blanked"] = blanked
+    return df
+
+
+_ESTIMATE = re.compile(r"approx|estimat|\best\b|model", re.I)
+_BASIS_HEADERS = {"databasis", "basis", "source", "datasource", "pricebasis", "type"}
+
+
+_NAME_NOISE = re.compile(r"\b(limited|ltd|pvt|private|the|india|company|co)\b")
+
+
+def _name_key(s) -> str:
+    return re.sub(r"[^a-z0-9]", "", _NAME_NOISE.sub(" ", str(s).lower().replace("&", " and ")))
+
+
+def attach_prices(df: pd.DataFrame, prices_raw: pd.DataFrame, mapping: dict | None = None, allow_estimates: bool = False, today=None) -> tuple[pd.DataFrame, dict]:
+    """Add later prices / returns from a SEPARATE file (name + price after 3 months, 6 months and/or 1 year) to an already-loaded frame, matching IPOs by name
+    (ignoring 'Ltd', 'Limited', punctuation and case). Returns the new frame and {"matched", "unmatched": [...], "columns": [...], "estimated_rows", "future_blanked"}.
+    If the file labels its prices as estimates / modelled (a 'Data Basis' style column), this raises unless allow_estimates=True, and every such row is
+    flagged in a `price_estimated` column so models fitted on them can say so."""
+    m = {**detect_mapping(prices_raw.columns), **{k: v for k, v in (mapping or {}).items() if v}}
+    cols = [c for c in ("price_3m", "price_6m", "price_1y", "ret_3m_pct", "ret_6m_pct", "ret_1y_pct") if c in m]
+    if "name" not in m or not cols:
+        raise ValueError("The prices file needs a name column and at least one of: price after 3 months, 6 months or 1 year (or the returns).")
+    est = pd.Series(False, index=prices_raw.index)
+    for c in prices_raw.columns:
+        if _norm(c) in _BASIS_HEADERS:
+            est |= prices_raw[c].astype(str).str.contains(_ESTIMATE)
+    if est.any() and not allow_estimates:
+        raise ValueError(f"{int(est.sum())} of {len(prices_raw)} rows in the prices file are labelled as estimates or model output, not actual prices. "
+                         "Prices like that are an invention of whoever made them, so anything fitted on them describes that model, not the market. "
+                         "To use them anyway, confirm explicitly (allow_estimates=True / --allow-estimated-prices); the result will be labelled as based on estimated prices.")
+    px = pd.DataFrame({"name": prices_raw[m["name"]].astype(str), **{c: prices_raw[m[c]].map(to_num) for c in cols}, "est": est.to_numpy()})
+    px["key"] = px["name"].map(_name_key)
+    px = px[~px["key"].isin(["", "averagesummary", "average", "summary", "total", "mean", "median", "nan"])].drop_duplicates("key", keep="last").set_index("key")  # summary rows are not IPOs
+    out = df.drop(columns=[c for c in cols + [f"post_{h}_pct" for h in HOLD_HORIZONS] + ["price_estimated"] if c in df]).copy()
+    keys = out["name"].map(_name_key)
+    for c in cols:
+        out[c] = keys.map(px[c])
+    out["price_estimated"] = keys.map(px["est"]).fillna(False).astype(bool)
+    matched = int(keys.isin(px.index).sum())
+    used = set(keys)
+    unmatched = [str(n) for k, n in zip(px.index, px["name"]) if k not in used]
+    out = add_hold_returns(out, today)
+    return out, {"matched": matched, "unmatched": unmatched, "columns": cols, "rows": int(len(out)), "estimated_rows": int((out["price_estimated"] & keys.isin(px.index)).sum()),
+                 "future_blanked": int(out.attrs.get("future_prices_blanked", 0))}
+
+
+def read_price_tables(source, filename: str = "") -> list[pd.DataFrame]:
+    """Tables with a name column and later prices from a CSV or an Excel workbook (every sheet; the header row is found automatically, so title rows above it
+    and summary rows below it are fine). `source` is a path or an open file; the extension comes from `filename` or the path."""
+    nm = (filename or str(source)).lower()
+    if not nm.endswith((".xlsx", ".xlsm", ".xls")):
+        return [pd.read_csv(source, sep=None, engine="python", encoding="utf-8-sig", encoding_errors="replace")]
+    out = []
+    xl = pd.ExcelFile(source)
+    for sh in xl.sheet_names:
+        for hr in range(0, 8):
+            try:
+                t = xl.parse(sh, header=hr)
+            except ValueError:  # a sheet with fewer rows than the header row we are trying (a summary tab)
+                break
+            mp = detect_mapping(t.columns)
+            if "name" in mp and any(c in mp for c in ("price_3m", "price_6m", "price_1y", "ret_3m_pct", "ret_6m_pct", "ret_1y_pct")):
+                out.append(t[t[mp["name"]].notna()])
+                break
+    return out
+
+
 def combine(frames: list[pd.DataFrame]) -> pd.DataFrame:
     """Stack several CSVs that cover different periods. Columns need not match; duplicates (same name and date) are dropped later by load()."""
     return pd.concat([f for f in frames if f is not None and len(f)], ignore_index=True, sort=False)
@@ -186,6 +288,7 @@ def load(raw: pd.DataFrame, mapping: dict | None = None, include_sme: bool = Fal
     df["listing_gain_pct"] = given
     if "close_price" in df and "issue_price" in df:
         df["close_gain_pct"] = (df["close_price"] / df["issue_price"] - 1) * 100
+    df = add_hold_returns(df)
     before = len(df)
     df = df[df["listing_gain_pct"].notna()]
     rep.dropped_no_target = before - len(df)
@@ -228,7 +331,7 @@ def score_frame(df: pd.DataFrame, cfg: dict | None = None) -> pd.DataFrame:
         res = score_ipo(d, cfg)
         L, T = res.horizons["listing"], res.horizons["long_term"]
         row = {"score_raw": L.raw_score, "score_adj": L.score, "verdict": L.verdict, "confidence": L.confidence, "coverage": L.coverage,
-               "long_raw": T.raw_score, "n_flags": len([f for f in res.flags if f["level"] in ("hard", "soft")])}
+               "long_raw": T.raw_score, "long_cov": T.coverage, "long_verdict": T.verdict, "long_confidence": T.confidence, "n_flags": len([f for f in res.flags if f["level"] in ("hard", "soft")])}
         row.update({f"cat_{c}": res.categories[c].score for c in CATS})
         rows.append(row)
     out = pd.concat([out.reset_index(drop=True), pd.DataFrame(rows)], axis=1)
@@ -703,6 +806,9 @@ def fit_models(df: pd.DataFrame) -> dict:
         ridge["gmp_model"] = fit_gmp_model(df)
     except ValueError:
         pass
+    hold = fit_hold_models(df)
+    if hold:
+        ridge["hold_models"] = hold
     return ridge
 
 
@@ -819,6 +925,210 @@ def factor_test(df: pd.DataFrame, factors: list[str] | None = None, lam: float =
     out = pd.DataFrame(rows).sort_values("d_forward").reset_index(drop=True)
     out.attrs.update({"n": int(len(g)), "base_cv_mae": float(base_cv), "base_forward_mae": float(base_fw.mean()), "n_forward": int(len(base_fw))})
     return out
+
+
+# ---------------------------------------------------------------------------------------------- testing the LONG-TERM view
+# The long-term view asks "is this a good business at a fair price to hold?". Its score can only use the fundamentals that are in the file (ROCE, margins,
+# growth, leverage, valuation, promoter holding...); the judgement inputs of the live app (management quality, moat, red flags read from the offer document)
+# are absent, so this tests the data-driven part of the view, not the whole of it.
+LT_MIN_N = 30
+LT_BASELINES = {"score_raw": "Listing-view score", "listing_gain_pct": "The listing gain itself", "gmp_pct": "GMP", "total_x": "Total subscription", "roce": "ROCE",
+                "ebitda_margin": "EBITDA margin", "rev_cagr_3y": "Revenue growth", "pat_cagr_3y": "Profit growth", "ipo_pe": "IPO P/E (higher = pricier)",
+                "debt_equity": "Debt / equity", "anchor_marquee_share": "Marquee anchor share"}
+
+
+def long_term_report(df_scored: pd.DataFrame, horizon: str = "6m", min_n: int = LT_MIN_N, boot: int = 1000) -> dict | None:
+    """Does the long-term score rank IPOs by how they did AFTER listing? Primary target: return from the listing open to the later price, measured against the
+    median of IPOs listed in the same quarter (so a rising or falling market does not decide the answer). Returns None if the file has no later prices,
+    or {"too_few": True, ...} when fewer than `min_n` IPOs have both a long-term score and a later price."""
+    t_raw, t_issue = f"post_{horizon}_pct", f"ret_{horizon}_pct"
+    if "long_raw" not in df_scored or t_raw not in df_scored or df_scored[t_raw].notna().sum() == 0:
+        return None
+    d = df_scored[df_scored["long_raw"].notna() & df_scored[t_raw].notna()].copy()
+    if len(d) < min_n:
+        return {"horizon": horizon, "n": int(len(d)), "too_few": True, "min_n": min_n}
+    d["rel"] = np.nan
+    if "listing_date" in d and d["listing_date"].notna().any():
+        q = d["listing_date"].dt.to_period("Q")
+        cnt, med = d.groupby(q)[t_raw].transform("count"), d.groupby(q)[t_raw].transform("median")
+        d["rel"] = (d[t_raw] - med).where(cnt >= 4)
+    use_rel = d["rel"].notna().sum() >= min_n
+    tgt = "rel" if use_rel else t_raw
+    dd = d[d[tgt].notna()].copy()
+    res: dict = {"horizon": horizon, "n": int(len(dd)), "target": "relative to IPOs listed in the same quarter" if use_rel else "raw return after listing",
+                 "mean_long_coverage": float(dd["long_cov"].mean()) if "long_cov" in dd else None,
+                 "pct_low_confidence": float((dd["long_confidence"] == "Low").mean() * 100) if "long_confidence" in dd else None,
+                 "base": {"n": int(len(d)), "mean": float(d[t_raw].mean()), "median": float(d[t_raw].median()), "pct_positive": float((d[t_raw] > 0).mean() * 100)}}
+    res["rank_corr"], res["rank_corr_ci"] = spearman(dd["long_raw"], dd[tgt]), corr_ci(dd["long_raw"], dd[tgt], n=boot)
+    other = {"raw return after listing": t_raw, "return from the issue price": t_issue}
+    res["other_targets"] = {k: spearman(d["long_raw"], d[c]) for k, c in other.items() if c in d and d[c].notna().sum() >= min_n}
+    rows = []
+    for c, lab in LT_BASELINES.items():
+        if c in dd and dd[c].notna().sum() >= min_n:
+            rows.append({"input": lab, "n": int(dd[c].notna().sum()), "rank_corr": spearman(dd[c], dd[tgt])})
+    res["baselines"] = pd.DataFrame(rows).sort_values("rank_corr", key=lambda x: -x.abs()) if rows else pd.DataFrame()
+    b = bucket_table(dd.rename(columns={"listing_gain_pct": "_lg"}).assign(listing_gain_pct=dd[t_raw]), "long_raw")
+    res["buckets"] = b.rename(columns={"mean_gain": "mean_return", "median_gain": "median_return", "pct_over_10": "pct_over_10"}) if not b.empty else b
+    if "listing_date" in dd and dd["listing_date"].notna().sum() >= 2 * min_n:
+        s_ = dd.sort_values("listing_date")
+        half = len(s_) // 2
+        res["older_corr"], res["newer_corr"] = spearman(s_["long_raw"].iloc[:half], s_[tgt].iloc[:half]), spearman(s_["long_raw"].iloc[half:], s_[tgt].iloc[half:])
+    return res
+
+
+def interpret_long_term(res: dict) -> list[str]:
+    """Plain-words conclusions. Deliberately conservative: a result only counts when its 95% interval excludes zero."""
+    if res is None:
+        return ["The file has no later prices, so the long-term view cannot be tested. Add the price after 6 months (and/or 1 year) for each IPO."]
+    if res.get("too_few"):
+        return [f"Only {res['n']} IPOs have both a long-term score and a later price; at least {res['min_n']} are needed for a meaningful test."]
+    out = [f"Tested on {res['n']} IPOs, {res['horizon']} after listing, measured {res['target']}. Past IPOs in this set gained a median of {res['base']['median']:+.1f}% "
+           f"after listing ({res['base']['pct_positive']:.0f}% were up)."]
+    rho, ci = res["rank_corr"], res["rank_corr_ci"]
+    if rho is None or not ci:
+        out.append("Too little variation to compute a rank correlation.")
+    elif ci[0] > 0:
+        out.append(f"Higher long-term scores did go with better later returns (rank correlation {rho:+.2f}, 95% interval {ci[0]:+.2f} to {ci[1]:+.2f}).")
+    elif ci[1] < 0:
+        out.append(f"Higher long-term scores went with WORSE later returns ({rho:+.2f}, interval {ci[0]:+.2f} to {ci[1]:+.2f}). The view is not working on this data.")
+    else:
+        out.append(f"No reliable link between the long-term score and later returns (rank correlation {rho:+.2f}, 95% interval {ci[0]:+.2f} to {ci[1]:+.2f} includes zero): "
+                   "on this data it cannot be told apart from chance. That is not proof the view is useless, only that this test cannot show it works.")
+    bl = res.get("baselines")
+    if bl is not None and len(bl) and rho is not None:
+        better = bl[bl["rank_corr"].abs() > abs(rho) + 0.05]
+        if len(better):
+            r0 = better.iloc[0]
+            out.append(f"A single plain input did better than the whole score: {r0['input']} ({r0['rank_corr']:+.2f}). Treat the score as no better than that input.")
+    b = res.get("buckets")
+    if b is not None and len(b) == 3 and b["median_return"].notna().all():
+        out.append(f"Highest-scored third: median {b.iloc[2]['median_return']:+.1f}% after listing (n={int(b.iloc[2]['n'])}); lowest third: {b.iloc[0]['median_return']:+.1f}% (n={int(b.iloc[0]['n'])}).")
+    if res.get("older_corr") is not None and res.get("newer_corr") is not None:
+        out.append(f"Stability: older half {res['older_corr']:+.2f}, newer half {res['newer_corr']:+.2f}. A real effect should have the same sign in both.")
+    if res.get("mean_long_coverage") is not None and res["mean_long_coverage"] < 0.6:
+        out.append(f"The score rested on only {res['mean_long_coverage']:.0%} of the information the long-term view can use: files lack the judgement inputs (management, moat, red flags read from the offer document), "
+                   "so this tests the fundamentals-only part.")
+    out.append("Caveats: returns share the same market, so the same-quarter comparison is used where possible; IPOs still trading are the only ones with prices (delisted or suspended ones drop out); "
+               "and a few hundred IPOs over a few years give wide intervals.")
+    return out
+
+
+def long_term_markdown(res: dict | None) -> str:
+    lines = ["## Long-term view test"] + [f"- {t}" for t in interpret_long_term(res)]
+    if res and not res.get("too_few"):
+        if res["buckets"] is not None and len(res["buckets"]):
+            lines += ["", "| Long-term score | Range | IPOs | Median return | Mean return | Up |", "|---|---|---|---|---|---|"]
+            lines += [f"| {r.bucket} | {r.score_range} | {int(r.n)} | {r.median_return:+.1f}% | {r.mean_return:+.1f}% | {r.pct_positive:.0f}% |" for r in res["buckets"].itertuples()]
+        if res["baselines"] is not None and len(res["baselines"]):
+            lines += ["", "| Single input | IPOs | Rank corr |", "|---|---|---|"] + [f"| {r.input} | {int(r.n)} | {r.rank_corr:+.2f} |" for r in res["baselines"].itertuples()]
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------------------------- expected return if you HOLD (3 months / 6 months / 1 year)
+# Target: return from the ISSUE price at the later date (what an allottee who simply held would have). The honest starting point is "what past IPOs did": their
+# median and an 80% range. A model is used instead ONLY if it beats that on IPOs it had not seen, with an interval that excludes zero; otherwise the answer is the
+# plain past average. Inputs for the model: the listing forecast (out-of-fold, so it never saw the answer) and the long-term score.
+HOLD_MIN_N = 40
+
+
+def _ridge_fit(X: np.ndarray, y: np.ndarray, lam: float = 10.0):
+    mu, sd = X.mean(axis=0), X.std(axis=0)
+    sd = np.where(sd == 0, 1.0, sd)
+    Z = (X - mu) / sd
+    ym = float(y.mean())
+    beta = np.linalg.solve(Z.T @ Z + lam * np.eye(Z.shape[1]), Z.T @ (y - ym))
+    return {"mu": mu.tolist(), "sd": sd.tolist(), "beta": beta.tolist(), "intercept": ym}
+
+
+def _ridge_predict(m: dict, X: np.ndarray) -> np.ndarray:
+    return ((X - np.array(m["mu"])) / np.array(m["sd"])) @ np.array(m["beta"]) + m["intercept"]
+
+
+def _oof_listing_forecast(df: pd.DataFrame) -> pd.Series:
+    """Out-of-fold GMP-anchored listing forecast for every row that has a GMP (NaN elsewhere), aligned to df's index."""
+    out = pd.Series(np.nan, index=df.index)
+    if "gmp_pct" not in df or "listing_gain_pct" not in df:
+        return out
+    sub = df[df["gmp_pct"].notna() & df["listing_gain_pct"].notna()]
+    if "listing_date" in sub:
+        sub = sub.sort_values("listing_date")
+    if len(sub) >= MIN_ROWS_TO_FIT:
+        out.loc[sub.index] = gmp_oof_forecast(sub).to_numpy()
+    return out
+
+
+def fit_hold_model(df: pd.DataFrame, horizon: str, folds: int = 5, min_n: int = HOLD_MIN_N) -> dict | None:
+    """One horizon. Returns None when fewer than `min_n` IPOs have a return at that horizon."""
+    col = f"ret_{horizon}_pct"
+    if col not in df or df[col].notna().sum() < min_n:
+        return None
+    d = df[df[col].notna()].copy()
+    if "listing_date" in d and d["listing_date"].notna().any():
+        d = d.sort_values("listing_date")
+    d["listing_fc"] = _oof_listing_forecast(df).reindex(d.index)
+    d["long_raw"] = d["long_raw"] if "long_raw" in d else np.nan
+    y, n = d[col].to_numpy(), len(d)
+    edges = np.linspace(0, n, folds + 1).astype(int)
+    oof_avg = np.full(n, np.nan)
+    for k in range(folds):
+        te = np.zeros(n, bool)
+        te[edges[k]:edges[k + 1]] = True
+        oof_avg[te] = np.median(y[~te])
+    feats = ["listing_fc", "long_raw"]
+    rows = d[feats].notna().all(axis=1).to_numpy()
+    use_linear, linear_info = False, None
+    if rows.sum() >= max(min_n, 60):
+        dd, yy = d[rows], y[rows]
+        m_ = len(dd)
+        e2 = np.linspace(0, m_, folds + 1).astype(int)
+        oof_lin, oof_av2 = np.full(m_, np.nan), np.full(m_, np.nan)
+        for k in range(folds):
+            te = np.zeros(m_, bool)
+            te[e2[k]:e2[k + 1]] = True
+            fit = _ridge_fit(dd[feats].to_numpy()[~te], yy[~te])
+            oof_lin[te], oof_av2[te] = _ridge_predict(fit, dd[feats].to_numpy()[te]), np.median(yy[~te])
+        diff = np.abs(oof_lin - yy) - np.abs(oof_av2 - yy)  # negative = the model is closer
+        rng = np.random.default_rng(0)
+        boots = [rng.choice(diff, len(diff)).mean() for _ in range(1000)]
+        lo, hi = np.percentile(boots, [2.5, 97.5])
+        linear_info = {"rows": int(m_), "mae_model": float(np.abs(oof_lin - yy).mean()), "mae_average": float(np.abs(oof_av2 - yy).mean()), "change_ci": [float(lo), float(hi)]}
+        use_linear = bool(hi < 0)
+    if use_linear:
+        rows_idx = np.where(rows)[0]
+        oof_use = np.full(n, np.nan)
+        oof_use[rows_idx] = oof_lin
+        resid = (y - oof_use)[rows_idx]
+        fit = _ridge_fit(d[feats].to_numpy()[rows], y[rows])
+        extra = {"model": {**fit, "features": feats, "lo": d.loc[rows, feats].quantile(0.05).tolist(), "hi": d.loc[rows, feats].quantile(0.95).tolist(),
+                           "mean": d.loc[rows, feats].mean().tolist()}}
+        mae = float(np.abs(resid).mean())
+    else:
+        resid, extra = y - oof_avg, {}
+        mae = float(np.abs(resid).mean())
+    est = int(d["price_estimated"].sum()) if "price_estimated" in d else 0
+    return {"horizon": horizon, "n": int(n), "basis": "model" if use_linear else "average", "median": float(np.median(y)), "mean": float(y.mean()),
+            "pct_positive": float((y > 0).mean() * 100), "p10": float(np.percentile(resid, 10)), "p90": float(np.percentile(resid, 90)), "mae": mae,
+            "mae_average": float(np.abs(y - oof_avg).mean()), "model_test": linear_info, "estimated_rows": est, **extra}
+
+
+def fit_hold_models(df: pd.DataFrame) -> dict | None:
+    out = {h: m for h in HOLD_HORIZONS if (m := fit_hold_model(df, h))}
+    return out or None
+
+
+def predict_hold(hold_models: dict | None, listing_fc: float | None = None, long_raw: float | None = None) -> dict:
+    """{horizon: {"point", "low", "high", "n", "basis", "pct_positive", "estimated_rows", "mae"}} for each fitted horizon (empty if none)."""
+    res = {}
+    for h, m in (hold_models or {}).items():
+        point, basis = m["median"], "average"
+        if m["basis"] == "model" and "model" in m and listing_fc is not None and listing_fc == listing_fc:
+            mm = m["model"]
+            lf = float(np.clip(listing_fc, mm["lo"][0], mm["hi"][0]))
+            lr = float(np.clip(long_raw if long_raw is not None and long_raw == long_raw else mm["mean"][1], mm["lo"][1], mm["hi"][1]))
+            point, basis = float(_ridge_predict(mm, np.array([[lf, lr]]))[0]), "model"
+        res[h] = {"point": point, "low": point + m["p10"], "high": point + m["p90"], "n": m["n"], "basis": basis, "pct_positive": m["pct_positive"],
+                  "estimated_rows": m.get("estimated_rows", 0), "mae": m["mae"], "mae_average": m["mae_average"]}
+    return res
 
 
 def gmp_oof_forecast(d: pd.DataFrame, folds: int = 5) -> pd.Series:
